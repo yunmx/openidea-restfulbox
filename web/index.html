@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RestfulBox</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="rb-shell">
+    <!-- 顶部标题栏：右侧预留 OpenIDEA 角落按钮空间 -->
+    <header class="rb-header">
+      <div class="rb-header-left">
+        <span class="rb-title">RestfulBox</span>
+        <span id="project-badge" class="rb-project-badge">未打开项目</span>
+      </div>
+    </header>
+
+    <!-- 工具栏 -->
+    <div class="rb-toolbar">
+      <button id="btn-refresh" class="rb-icon-btn" title="刷新接口索引">↻</button>
+      <div class="rb-search-wrap">
+        <input id="search-input" type="text" placeholder="搜索 URL / 注释 / 类名 / 模块..." />
+        <button id="btn-clear-search" class="rb-clear-btn hidden" title="清除">×</button>
+      </div>
+      <select id="method-filter" class="rb-select-sm" title="按请求方式筛选">
+        <option value="ALL">全部方法</option>
+        <option value="GET">GET</option>
+        <option value="POST">POST</option>
+        <option value="PUT">PUT</option>
+        <option value="DELETE">DELETE</option>
+        <option value="PATCH">PATCH</option>
+      </select>
+      <button id="btn-group-mode" class="rb-icon-btn" title="当前分组：模块 › 控制器注释（点击切换）">▤</button>
+      <button id="btn-expand-all" class="rb-icon-btn" title="全部展开">⊞</button>
+      <button id="btn-collapse-all" class="rb-icon-btn" title="全部收起">⊟</button>
+      <button id="btn-settings" class="rb-icon-btn" title="插件设置">⚙</button>
+    </div>
+
+    <!-- 主分割区域：上树下请求 -->
+    <div id="split-container" class="rb-split">
+      <!-- 上半区：模块接口树 -->
+      <section id="tree-pane" class="rb-tree-pane">
+        <div class="rb-tree-summary">
+          <span id="tree-count-label">正在扫描接口...</span>
+          <span id="scan-elapsed" class="rb-muted"></span>
+        </div>
+        <div id="tree-scroll" class="rb-tree-scroll"></div>
+      </section>
+
+      <div id="splitter" class="rb-splitter" title="拖动调整上下高度"></div>
+
+      <!-- 下半区：HTTP 请求客户端 -->
+      <section id="client-pane" class="rb-client-pane">
+        <div class="rb-env-bar">
+          <button id="btn-new-req" class="rb-btn-sm">New</button>
+          <select id="env-select" class="rb-select-sm rb-env-select" title="选择运行环境"></select>
+          <button id="btn-manage-env" class="rb-icon-btn" title="管理环境地址与公共请求头">✎</button>
+          <span id="selected-ep-hint" class="rb-ep-hint"></span>
+        </div>
+
+        <div class="rb-url-bar">
+          <select id="req-method" class="rb-method-select">
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+            <option value="PUT">PUT</option>
+            <option value="DELETE">DELETE</option>
+            <option value="PATCH">PATCH</option>
+            <option value="HEAD">HEAD</option>
+            <option value="OPTIONS">OPTIONS</option>
+          </select>
+          <input id="req-url" class="rb-url-input" type="text" placeholder="http://localhost:8080/api/..." />
+          <button id="btn-send" class="rb-send-btn">Send</button>
+        </div>
+
+        <div class="rb-tabs">
+          <button class="rb-tab active" data-tab="headers">Headers <span id="badge-headers" class="rb-tab-badge">0</span></button>
+          <button class="rb-tab" data-tab="params">Params <span id="badge-params" class="rb-tab-badge">0</span></button>
+          <button class="rb-tab" data-tab="body">Body</button>
+          <button class="rb-tab" data-tab="response">Response <span id="badge-status" class="rb-tab-badge hidden"></span></button>
+          <button class="rb-tab" data-tab="info">Info</button>
+          <button class="rb-tab" data-tab="history">History</button>
+        </div>
+
+        <div class="rb-tab-panels">
+          <!-- Headers -->
+          <div id="panel-headers" class="rb-panel active">
+            <div class="rb-kv-actions">
+              <button id="btn-add-header" class="rb-btn-link">+ 添加 Header</button>
+            </div>
+            <div id="headers-list" class="rb-kv-list"></div>
+          </div>
+
+          <!-- Params -->
+          <div id="panel-params" class="rb-panel">
+            <div class="rb-kv-actions">
+              <button id="btn-add-param" class="rb-btn-link">+ 添加 Param</button>
+              <span class="rb-muted">修改会自动同步到 URL 查询参数</span>
+            </div>
+            <div id="params-list" class="rb-kv-list"></div>
+          </div>
+
+          <!-- Body -->
+          <div id="panel-body" class="rb-panel">
+            <div class="rb-body-toolbar">
+              <select id="body-type" class="rb-select-sm">
+                <option value="json">application/json</option>
+                <option value="form">application/x-www-form-urlencoded</option>
+                <option value="raw">text/plain</option>
+                <option value="none">none</option>
+              </select>
+              <button id="btn-pretty-body" class="rb-btn-link">格式化 JSON</button>
+            </div>
+            <textarea id="req-body" class="rb-code-area" spellcheck="false" placeholder='{ "key": "value" }'></textarea>
+          </div>
+
+          <!-- Response -->
+          <div id="panel-response" class="rb-panel">
+            <div id="resp-meta" class="rb-resp-meta">
+              <span id="resp-status-pill" class="rb-status-pill hidden"></span>
+              <span id="resp-time" class="rb-muted"></span>
+              <span id="resp-size" class="rb-muted"></span>
+              <div class="rb-resp-actions">
+                <button id="btn-resp-mode" class="rb-btn-link">Headers</button>
+                <button id="btn-copy-resp" class="rb-btn-link">复制</button>
+              </div>
+            </div>
+            <div id="resp-settings-banner" class="rb-banner hidden">
+              <span id="resp-banner-text"></span>
+              <button id="btn-open-settings-grant" class="rb-btn-sm">打开设置授权域名</button>
+            </div>
+            <pre id="resp-output" class="rb-resp-pre">点击 Send 发送请求后，响应结果将显示在这里。</pre>
+          </div>
+
+          <!-- Info -->
+          <div id="panel-info" class="rb-panel">
+            <div id="info-content" class="rb-info-box">在上方接口树中选择一个接口查看详情。</div>
+          </div>
+
+          <!-- History -->
+          <div id="panel-history" class="rb-panel">
+            <div class="rb-kv-actions">
+              <span class="rb-muted">最近调试记录（自动保存）</span>
+              <button id="btn-clear-history" class="rb-btn-link">清空</button>
+            </div>
+            <div id="history-list" class="rb-history-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 环境配置弹窗 -->
+    <div id="env-modal" class="rb-modal hidden">
+      <div class="rb-modal-card">
+        <div class="rb-modal-head">
+          <span>环境管理</span>
+          <button id="btn-close-env-modal" class="rb-icon-btn">×</button>
+        </div>
+        <div class="rb-modal-body">
+          <div id="env-editor-list" class="rb-env-editor-list"></div>
+          <button id="btn-add-env-row" class="rb-btn-link">+ 新增环境</button>
+        </div>
+        <div class="rb-modal-foot">
+          <button id="btn-save-envs" class="rb-send-btn">保存环境</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

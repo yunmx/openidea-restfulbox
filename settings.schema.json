@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "baseUrl": {
+      "type": "string",
+      "title": "默认 Base URL",
+      "default": "http://localhost:8080",
+      "description": "当项目配置未指定端口或未选择环境时使用的默认基础地址。"
+    },
+    "customHost": {
+      "type": "string",
+      "title": "自定义服务域名/地址 (用于明文 HTTP 授权)",
+      "default": "",
+      "description": "如需通过非本机明文 http:// 访问测试环境（例如 http://192.168.1.100:8080），在此填写域名或 URL 并在保存时授权；HTTPS 与 localhost 可直接请求。"
+    },
+    "excludeTests": {
+      "type": "boolean",
+      "title": "排除测试目录 (src/test, tests/)",
+      "default": true
+    },
+    "requestTimeoutMs": {
+      "type": "integer",
+      "title": "请求超时时间 (ms)",
+      "default": 30000
+    }
+  }
+}

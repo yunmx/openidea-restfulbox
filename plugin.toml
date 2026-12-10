@@ -1,0 +1,75 @@
+id = "zhaozhx.restfulbox"
+name = "RestfulBox"
+version = "0.1.0"
+description = "RestfulBox for OpenIDEA：右侧模块接口树与内置 HTTP 调试客户端 + 随处搜索「接口」Tab（支持 Spring MVC / OpenFeign / JAX-RS、注释提取与多环境调试）。"
+authors = ["zhaozhx"]
+license = "Apache-2.0"
+categories = ["frameworks", "tools"]
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+icon = "icon.svg"
+activation = [
+  "on-startup-finished",
+  "on-view:restfulbox",
+  "on-command:*",
+  "on-event:files-changed",
+]
+
+[capabilities]
+required = ["project.read", "editor.read"]
+optional = [
+  "storage",
+  "events",
+  "clipboard",
+  "net:localhost",
+  "net:127.0.0.1",
+  "net:ask",
+  "net:setting:customHost",
+  "net.http:setting:customHost",
+]
+
+[[contributes.views]]
+id = "restfulbox"
+title = "RestfulBox"
+icon = "icon.svg"
+location = "right"
+web = "web/index.html"
+header = "none"
+
+[[contributes.searchCategories]]
+id = "apis"
+title = "接口"
+
+[[contributes.commands]]
+id = "refresh"
+title = "RestfulBox: 刷新接口索引"
+category = "RestfulBox"
+
+[[contributes.commands]]
+id = "open-panel"
+title = "RestfulBox: 打开接口面板"
+category = "RestfulBox"
+
+[[contributes.commands]]
+id = "open-current-method"
+title = "RestfulBox: 在面板中调试当前方法"
+category = "RestfulBox"
+
+[[contributes.commands]]
+id = "copy-url"
+title = "RestfulBox: 复制当前接口 URL"
+category = "RestfulBox"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "open-current-method"
+when = "editorLangId == java || editorLangId == kotlin"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-url"
+when = "editorLangId == java || editorLangId == kotlin"
+
+[contributes.settings]
+title = "RestfulBox"
+schema = "settings.schema.json"
