@@ -18,7 +18,7 @@
 ## 安装方式
 
 ### 方式一：直接安装 `.oiplugin` 安装包
-1. 从本仓库 `dist/`（或 Releases）获取 `zhaozhx.restfulbox-0.1.0.oiplugin`
+1. 从本仓库 [Releases](https://github.com/yunmx/openidea-restfulbox/releases) 或 `dist/` 获取 `yunmx.restfulbox-0.1.0.oiplugin`
 2. 在 OpenIDEA 中打开 **设置（Settings）→ 插件（Plugins）→ 从磁盘安装插件包…**，选择该文件并确认权限
 
 ### 方式二：从源码构建并链接
@@ -36,7 +36,7 @@ cargo test
 cargo build --release --target wasm32-wasip2
 mkdir -p dist && cp target/wasm32-wasip2/release/openidea_restfulbox.wasm dist/plugin.wasm
 openidea-plugin check .
-openidea-plugin pack . --out dist/zhaozhx.restfulbox-0.1.0.oiplugin
+openidea-plugin pack . --out dist/yunmx.restfulbox-0.1.0.oiplugin
 openidea-plugin link .
 ```
 
