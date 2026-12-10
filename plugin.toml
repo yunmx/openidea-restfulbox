@@ -1,10 +1,11 @@
 id = "yunmx.restfulbox"
 name = "RestfulBox"
-version = "0.1.0"
+version = "0.1.1"
 description = "RestfulBox for OpenIDEA：右侧模块接口树与内置 HTTP 调试客户端 + 随处搜索「接口」Tab（支持 Spring MVC / OpenFeign / JAX-RS、注释提取与多环境调试）。"
 authors = ["yunmx"]
 homepage = "https://github.com/yunmx/openidea-restfulbox"
 license = "Apache-2.0"
+change-notes = "0.1.1 — 按 package 与 import 上下文解析 DTO，避免同名跨包 DTO 冲突。"
 categories = ["frameworks", "tools"]
 engines.openidea = "^1.22"
 wasm = "dist/plugin.wasm"

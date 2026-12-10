@@ -15,10 +15,89 @@ struct DtoField {
     comment: String,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ImportContext {
+    package: String,
+    explicit: HashMap<String, String>,
+    wildcards: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 struct DtoClass {
+    imports: ImportContext,
     super_name: Option<String>,
     fields: Vec<DtoField>,
+}
+
+#[derive(Default)]
+struct DtoIndex {
+    by_fqn: HashMap<String, DtoClass>,
+}
+
+impl DtoIndex {
+    fn insert(&mut self, fqn: String, dto: DtoClass) {
+        self.by_fqn.insert(fqn, dto);
+    }
+
+    fn resolve(&self, raw_type: &str, ctx: &ImportContext) -> Option<&DtoClass> {
+        let base = raw_type
+            .split('<')
+            .next()
+            .unwrap_or(raw_type)
+            .trim()
+            .trim_end_matches('?');
+        if base.is_empty() {
+            return None;
+        }
+        if base.contains('.') {
+            if let Some(dto) = self.by_fqn.get(base) {
+                return Some(dto);
+            }
+            if let Some((first, rest)) = base.split_once('.')
+                && let Some(mapped) = ctx.explicit.get(first)
+            {
+                let fqn = format!("{mapped}.{rest}");
+                if let Some(dto) = self.by_fqn.get(&fqn) {
+                    return Some(dto);
+                }
+            }
+            if !ctx.package.is_empty() {
+                let fqn = format!("{}.{base}", ctx.package);
+                if let Some(dto) = self.by_fqn.get(&fqn) {
+                    return Some(dto);
+                }
+            }
+            return None;
+        }
+
+        // 1. Explicit import wins; if imported from an external package not in `by_fqn`, do not borrow another DTO.
+        if let Some(fqn) = ctx.explicit.get(base) {
+            return self.by_fqn.get(fqn);
+        }
+
+        // 2. Same-package lookup.
+        let same_pkg = if ctx.package.is_empty() {
+            base.to_owned()
+        } else {
+            format!("{}.{base}", ctx.package)
+        };
+        if let Some(dto) = self.by_fqn.get(&same_pkg) {
+            return Some(dto);
+        }
+
+        // 3. Wildcard imports (`import pkg.*;`): resolve only when unambiguous across imported packages.
+        let mut matched: Option<&DtoClass> = None;
+        for pkg in &ctx.wildcards {
+            let candidate = format!("{pkg}.{base}");
+            if let Some(dto) = self.by_fqn.get(&candidate) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(dto);
+            }
+        }
+        matched
+    }
 }
 
 pub fn scan_files(
@@ -37,8 +116,8 @@ pub fn scan_files(
     }
     let root_base_url = find_best_url("", &config_urls).unwrap_or_else(|| default_base_url.to_owned());
 
-    // Index DTO / VO / Request / Entity classes across Java/Kotlin files for @RequestBody JSON generation.
-    let mut dto_index: HashMap<String, DtoClass> = HashMap::new();
+    // Index DTO / VO / Request / Entity classes keyed by qualified name with package/import context.
+    let mut dto_index = DtoIndex::default();
     for (abs_path, content) in files {
         if !is_source_file(abs_path) || is_ignored_path(abs_path, project_root, exclude_tests) {
             continue;
@@ -349,12 +428,77 @@ fn parse_yaml_server(content: &str) -> (Option<u16>, Option<String>) {
     (port, ctx)
 }
 
-fn collect_dtos(content: &str, out: &mut HashMap<String, DtoClass>) {
+fn extract_import_context(lines: &[&str]) -> ImportContext {
+    let mut ctx = ImportContext::default();
+    for raw in lines {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("package ") {
+            let pkg = rest
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .trim();
+            if !pkg.is_empty() {
+                ctx.package = pkg.to_owned();
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("import ") {
+            let imp = rest
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .trim();
+            if imp.starts_with("static ") {
+                continue;
+            }
+            if let Some(pkg) = imp.strip_suffix(".*") {
+                if !pkg.is_empty() {
+                    ctx.wildcards.push(pkg.to_owned());
+                }
+            } else if let Some((target, alias)) = imp.split_once(" as ") {
+                let target = target.trim();
+                let alias = alias.trim();
+                if !target.is_empty() && !alias.is_empty() {
+                    ctx.explicit.insert(alias.to_owned(), target.to_owned());
+                }
+            } else if let Some(simple) = imp.rsplit('.').next()
+                && !simple.is_empty()
+            {
+                ctx.explicit.insert(simple.to_owned(), imp.to_owned());
+            }
+            continue;
+        }
+        if is_class_or_interface_decl(t) {
+            break;
+        }
+    }
+    ctx
+}
+
+fn qualify_name(pkg: &str, name: &str) -> String {
+    if pkg.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{pkg}.{name}")
+    }
+}
+
+fn collect_dtos(content: &str, out: &mut DtoIndex) {
     let lines: Vec<&str> = content.lines().collect();
+    let imports = extract_import_context(&lines);
     let mut i = 0;
     while i < lines.len() {
         let trimmed = lines[i].trim();
         if let Some((name, super_name, is_record)) = parse_type_header(trimmed) {
+            let fqn = qualify_name(&imports.package, &name);
             if is_record {
                 // Java record Foo(String a, Long b)
                 let mut sig = trimmed.to_owned();
@@ -378,7 +522,7 @@ fn collect_dtos(content: &str, out: &mut HashMap<String, DtoClass>) {
                         }
                     }
                 }
-                out.insert(name, DtoClass { super_name, fields });
+                out.insert(fqn, DtoClass { imports: imports.clone(), super_name, fields });
                 i = j + 1;
                 continue;
             }
@@ -414,7 +558,7 @@ fn collect_dtos(content: &str, out: &mut HashMap<String, DtoClass>) {
                 j += 1;
             }
             if !fields.is_empty() || super_name.is_some() {
-                out.insert(name, DtoClass { super_name, fields });
+                out.insert(fqn, DtoClass { imports: imports.clone(), super_name, fields });
             }
             i = j;
             continue;
@@ -514,9 +658,10 @@ fn parse_source_endpoints(
     module: &str,
     base_url: &str,
     content: &str,
-    dto_index: &HashMap<String, DtoClass>,
+    dto_index: &DtoIndex,
 ) -> Vec<ApiEndpoint> {
     let lines: Vec<&str> = content.lines().collect();
+    let ctrl_imports = extract_import_context(&lines);
     let constants = extract_string_constants(&lines);
 
     let mut out = Vec::new();
@@ -632,7 +777,7 @@ fn parse_source_endpoints(
                     read_method_signature(&lines, i);
                 let summary = resolve_summary(&pending_annotations, &pending_comments, false);
                 let (path_params, query_params, headers, body_json, content_type) =
-                    extract_method_params(&sig_text, dto_index);
+                    extract_method_params(&sig_text, dto_index, &ctrl_imports);
 
                 for (http_method, method_path, fw) in mappings {
                     for prefix in &class_prefixes {
@@ -1179,7 +1324,8 @@ fn extract_method_name_before_paren(sig: &str) -> Option<String> {
 
 fn extract_method_params(
     sig: &str,
-    dto_index: &HashMap<String, DtoClass>,
+    dto_index: &DtoIndex,
+    ctrl_imports: &ImportContext,
 ) -> (Vec<KeyValueItem>, Vec<KeyValueItem>, Vec<KeyValueItem>, Option<String>, Option<String>) {
     let mut path_params = Vec::new();
     let mut query_params = Vec::new();
@@ -1237,7 +1383,7 @@ fn extract_method_params(
         }
 
         if param.contains("@RequestBody") {
-            let sample = build_sample_json(&ty, dto_index, 0);
+            let sample = build_sample_json(&ty, dto_index, ctrl_imports, 0);
             body_json = Some(serde_json::to_string_pretty(&sample).unwrap_or_else(|_| "{}".into()));
             content_type = Some("application/json".into());
         } else if param.contains("@PathVariable") {
@@ -1267,7 +1413,7 @@ fn extract_method_params(
                     description: ty,
                     enabled: true,
                 });
-            } else if let Some(dto) = dto_index.get(simple_type_name(&ty)) {
+            } else if let Some(dto) = dto_index.resolve(&ty, ctrl_imports) {
                 for f in collect_all_fields(dto, dto_index, 0) {
                     query_params.push(KeyValueItem {
                         key: f.name,
@@ -1438,13 +1584,13 @@ fn sample_scalar_str(ty: &str) -> String {
 
 fn collect_all_fields(
     dto: &DtoClass,
-    dto_index: &HashMap<String, DtoClass>,
+    dto_index: &DtoIndex,
     depth: usize,
 ) -> Vec<DtoField> {
     let mut fields = Vec::new();
     if depth < 3
         && let Some(sup) = &dto.super_name
-        && let Some(parent) = dto_index.get(sup)
+        && let Some(parent) = dto_index.resolve(sup, &dto.imports)
     {
         fields.extend(collect_all_fields(parent, dto_index, depth + 1));
     }
@@ -1454,12 +1600,13 @@ fn collect_all_fields(
 
 fn build_sample_json(
     ty: &str,
-    dto_index: &HashMap<String, DtoClass>,
+    dto_index: &DtoIndex,
+    ctx: &ImportContext,
     depth: usize,
 ) -> serde_json::Value {
     let trimmed = ty.trim();
     if let Some(inner) = extract_generic_arg(trimmed, &["List", "Set", "Collection", "ArrayList"]) {
-        return serde_json::Value::Array(vec![build_sample_json(inner, dto_index, depth + 1)]);
+        return serde_json::Value::Array(vec![build_sample_json(inner, dto_index, ctx, depth + 1)]);
     }
     let base = simple_type_name(trimmed);
     match base {
@@ -1474,13 +1621,13 @@ fn build_sample_json(
             if depth >= 3 {
                 return serde_json::json!({});
             }
-            if let Some(dto) = dto_index.get(base) {
+            if let Some(dto) = dto_index.resolve(trimmed, ctx) {
                 let mut map = serde_json::Map::new();
                 for f in collect_all_fields(dto, dto_index, 0) {
                     if f.name == "serialVersionUID" {
                         continue;
                     }
-                    map.insert(f.name, build_sample_json(&f.type_name, dto_index, depth + 1));
+                    map.insert(f.name, build_sample_json(&f.type_name, dto_index, &dto.imports, depth + 1));
                 }
                 serde_json::Value::Object(map)
             } else {
@@ -1582,6 +1729,7 @@ public class TokenReq {
 "#;
         let ctrl_src = r#"
 package com.ruoyi.openapi.controller;
+import com.ruoyi.openapi.TokenReq;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -1694,5 +1842,77 @@ public class PaymentMethodController extends BaseController {
         assert_eq!(res.endpoints[1].http_method, "POST");
         assert_eq!(res.endpoints[1].summary, "新增");
         assert_eq!(res.endpoints[1].path, "/paymentMethod");
+    }
+
+    #[test]
+    fn resolves_dtos_by_package_and_import_context() {
+        let dto_a = r#"
+package a;
+import a.sub.NestedItem;
+public class RequestDto {
+    private String account;
+    private NestedItem item;
+}
+"#;
+        let nested_a = r#"
+package a.sub;
+public class NestedItem {
+    private String code;
+}
+"#;
+        let dto_z = r#"
+package z;
+import z.sub.NestedItem;
+public class RequestDto {
+    private Long invoiceId;
+    private NestedItem item;
+}
+"#;
+        let nested_z = r#"
+package z.sub;
+public class NestedItem {
+    private Long wrongNumber;
+}
+"#;
+        let ctrl_account = r#"
+package c;
+import a.RequestDto;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class AccountController {
+    @PostMapping("/account")
+    public void save(@RequestBody RequestDto dto) {}
+}
+"#;
+        let ctrl_ambiguous = r#"
+package c;
+import ext.RequestDto;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class ExternalController {
+    @PostMapping("/external")
+    public void ext(@RequestBody RequestDto dto) {}
+}
+"#;
+        let files = vec![
+            ("/p/src/main/java/a/RequestDto.java".into(), dto_a.into()),
+            ("/p/src/main/java/a/sub/NestedItem.java".into(), nested_a.into()),
+            ("/p/src/main/java/z/RequestDto.java".into(), dto_z.into()),
+            ("/p/src/main/java/z/sub/NestedItem.java".into(), nested_z.into()),
+            ("/p/src/main/java/c/AccountController.java".into(), ctrl_account.into()),
+            ("/p/src/main/java/c/ExternalController.java".into(), ctrl_ambiguous.into()),
+        ];
+
+        let res = scan_files("/p", "demo", "http://localhost:8080", true, &files);
+        let acct = res.endpoints.iter().find(|e| e.path == "/account").unwrap();
+        let acct_json: serde_json::Value = serde_json::from_str(acct.body_json.as_ref().unwrap()).unwrap();
+        assert!(acct_json.get("account").is_some(), "expected a.RequestDto.account, got {acct_json}");
+        assert!(acct_json.get("invoiceId").is_none(), "must not borrow z.RequestDto.invoiceId, got {acct_json}");
+        assert!(acct_json["item"].get("code").is_some(), "expected a.sub.NestedItem.code, got {acct_json}");
+        assert!(acct_json["item"].get("wrongNumber").is_none(), "must not borrow z.sub.NestedItem, got {acct_json}");
+
+        let ext = res.endpoints.iter().find(|e| e.path == "/external").unwrap();
+        let ext_json: serde_json::Value = serde_json::from_str(ext.body_json.as_ref().unwrap()).unwrap();
+        assert_eq!(ext_json, serde_json::json!({}), "external/unmatched import must stay empty");
     }
 }
