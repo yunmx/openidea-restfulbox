@@ -1,4 +1,4 @@
-use crate::export::{BodyFormat, EnvItem, build_openapi_value, select_endpoints};
+use crate::export::{BodyFormat, EnvItem, select_endpoints, try_build_openapi_value};
 use crate::http_client::format_fetch_error;
 use crate::model::{ApiEndpoint, KeyValueItem};
 use openidea_plugin::{HttpRequest, host};
@@ -101,7 +101,7 @@ pub fn build_sync_http_request(
         project_name.trim()
     };
 
-    let openapi = build_openapi_value(
+    let openapi = try_build_openapi_value(
         &selected,
         project,
         req.append_base_url,
@@ -114,7 +114,7 @@ pub fn build_sync_http_request(
         req.include_global_headers,
         true,
         Some(req.folder_name.as_str()),
-    );
+    )?;
     let openapi_str = serde_json::to_string(&openapi).map_err(|e| format!("OpenAPI 序列化失败: {e}"))?;
 
     let timeout = timeout_ms.clamp(3000, 120_000);

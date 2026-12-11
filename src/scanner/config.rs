@@ -208,7 +208,15 @@ pub(super) fn discover_config_urls(root: &str, files: &[(String, String)]) -> Ve
         if !is_app_cfg || is_ignored_path(abs_path, root, true) {
             continue;
         }
-        let prefix = rel.split("/src/").next().unwrap_or("").trim_end_matches('/').to_owned();
+        let prefix = if rel.starts_with("src/") {
+            String::new()
+        } else if let Some((mod_dir, _)) = rel.split_once("/src/") {
+            mod_dir.trim_end_matches('/').to_owned()
+        } else {
+            rel.rsplit_once('/')
+                .map(|(d, _)| d.trim_end_matches('/').to_owned())
+                .unwrap_or_default()
+        };
         let (port, ctx_path) = if file_name.ends_with(".properties") {
             parse_properties_server(content)
         } else {

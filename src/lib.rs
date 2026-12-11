@@ -420,15 +420,23 @@ impl Views for RestfulBox {
                     && let Ok(opts) = serde_json::from_value::<ExportOptions>(opts_val.clone())
                 {
                     let copy_only = v.get("copyOnly").and_then(Value::as_bool).unwrap_or(false);
-                    let out = export_endpoints(&scan.endpoints, &opts);
-                    let payload = json!({
-                        "op": "exportResult",
-                        "ok": true,
-                        "copyOnly": copy_only,
-                        "filename": out.filename,
-                        "content": out.content,
-                        "exportedCount": out.exported_count,
-                    });
+                    let payload = match export_endpoints(&scan.endpoints, &opts) {
+                        Ok(out) => json!({
+                            "op": "exportResult",
+                            "ok": true,
+                            "copyOnly": copy_only,
+                            "filename": out.filename,
+                            "content": out.content,
+                            "exportedCount": out.exported_count,
+                        }),
+                        Err(err) => json!({
+                            "op": "exportResult",
+                            "ok": false,
+                            "copyOnly": copy_only,
+                            "exportedCount": 0,
+                            "error": err,
+                        }),
+                    };
                     if let Ok(msg) = serde_json::to_string(&payload) {
                         let _ = host::post_view_message(VIEW_ID, &msg);
                     }
@@ -604,6 +612,249 @@ public class CallBlacklistSetController {
                 .is_some_and(|id| id.contains("/system/callBlacklistSet/{id}")),
             "unexpected pending_select_id: {:?}",
             plugin.pending_select_id
+        );
+    }
+
+    fn resolve_openapi_operation_url(doc: &Value, path_key: &str, method: &str) -> String {
+        let op = &doc["paths"][path_key][method];
+        let server_url = op["servers"][0]["url"]
+            .as_str()
+            .or_else(|| doc["servers"][0]["url"].as_str())
+            .unwrap_or("");
+        format!("{}{}", server_url.trim_end_matches('/'), path_key)
+    }
+
+    #[test]
+    fn public_export_and_sync_reject_two_module_same_route_collisions() {
+        let host = MockHost::install();
+        let fetched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fetched_flag = fetched.clone();
+        host.on_fetch(move |_| {
+            fetched_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(openidea_plugin::HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec(),
+            })
+        });
+
+        host.set_project_root(Some("/multi"));
+        host.add_file(
+            "/multi/pom.xml",
+            "<project><modules><module>service-a</module><module>service-b</module></modules></project>",
+        );
+        host.add_file("/multi/service-a/pom.xml", "<project><artifactId>service-a</artifactId></project>");
+        host.add_file("/multi/service-b/pom.xml", "<project><artifactId>service-b</artifactId></project>");
+        host.add_file(
+            "/multi/service-a/src/main/java/com/a/AController.java",
+            "package com.a;\n@RestController\npublic class AController {\n    @GetMapping(\"/ping\")\n    public String pingA() { return \"a\"; }\n}\n",
+        );
+        host.add_file(
+            "/multi/service-b/src/main/java/com/b/BController.java",
+            "package com.b;\n@RestController\npublic class BController {\n    @GetMapping(\"/ping\")\n    public String pingB() { return \"b\"; }\n}\n",
+        );
+
+        let mut plugin = RestfulBox::default();
+        let export_evt = json!({
+            "op": "exportApis",
+            "copyOnly": false,
+            "options": {
+                "target": "openapi",
+                "projectName": "multi-demo",
+                "filterNonHttp": true,
+                "appendBaseUrl": false,
+                "prefixOnly": false
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(export_evt.to_string()), &host.invocation())
+            .unwrap();
+
+        let msgs = host.view_messages();
+        let last_export: Value = serde_json::from_str(&msgs.last().unwrap().1).unwrap();
+        assert_eq!(last_export["op"], "exportResult");
+        assert_eq!(last_export["ok"], false);
+        assert_eq!(last_export["exportedCount"], 0);
+        let err = last_export["error"].as_str().unwrap();
+        assert!(err.contains("/ping"), "expected path in error: {err}");
+        assert!(err.contains("AController#pingA") && err.contains("BController#pingB"), "expected both controllers in error: {err}");
+
+        let sync_evt = json!({
+            "op": "syncApis",
+            "projectName": "multi-demo",
+            "config": {
+                "platform": "apifox",
+                "serverUrl": "https://api.apifox.com",
+                "projectId": "123",
+                "token": "secret",
+                "appendBaseUrl": false,
+                "prefixOnly": false
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(sync_evt.to_string()), &host.invocation())
+            .unwrap();
+
+        assert!(!fetched.load(std::sync::atomic::Ordering::SeqCst), "sync must fail before sending HTTP request");
+        let msgs = host.view_messages();
+        let last_sync: Value = serde_json::from_str(&msgs.last().unwrap().1).unwrap();
+        assert_eq!(last_sync["op"], "syncResult");
+        assert_eq!(last_sync["ok"], false);
+        assert_eq!(last_sync["syncedCount"], 0);
+        assert!(last_sync["message"].as_str().unwrap().contains("/ping"));
+    }
+
+    #[test]
+    fn public_export_preserves_distinct_service_prefixes_and_per_op_servers() {
+        let host = MockHost::install();
+        host.set_project_root(Some("/multi2"));
+        host.add_file(
+            "/multi2/pom.xml",
+            "<project><modules><module>service-a</module><module>service-b</module></modules></project>",
+        );
+        host.add_file("/multi2/service-a/pom.xml", "<project><artifactId>service-a</artifactId></project>");
+        host.add_file(
+            "/multi2/service-a/src/main/resources/application.yml",
+            "server:\n  port: 8081\n  servlet:\n    context-path: /service-a\n",
+        );
+        host.add_file(
+            "/multi2/service-a/src/main/java/com/a/AController.java",
+            "package com.a;\n@RestController\npublic class AController {\n    @GetMapping(\"/ping\")\n    public String pingA() { return \"a\"; }\n}\n",
+        );
+        host.add_file("/multi2/service-b/pom.xml", "<project><artifactId>service-b</artifactId></project>");
+        host.add_file(
+            "/multi2/service-b/src/main/resources/application.yml",
+            "server:\n  port: 8082\n  servlet:\n    context-path: /service-b\n",
+        );
+        host.add_file(
+            "/multi2/service-b/src/main/java/com/b/BController.java",
+            "package com.b;\n@RestController\npublic class BController {\n    @GetMapping(\"/ping\")\n    public String pingB() { return \"b\"; }\n}\n",
+        );
+
+        let mut plugin = RestfulBox::default();
+        let export_evt = json!({
+            "op": "exportApis",
+            "copyOnly": false,
+            "options": {
+                "target": "openapi",
+                "projectName": "multi-prefix",
+                "filterNonHttp": true,
+                "appendBaseUrl": true,
+                "prefixOnly": true
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(export_evt.to_string()), &host.invocation())
+            .unwrap();
+
+        let msgs = host.view_messages();
+        let res: Value = serde_json::from_str(&msgs.last().unwrap().1).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["exportedCount"], 2);
+
+        let doc: Value = serde_json::from_str(res["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            resolve_openapi_operation_url(&doc, "/service-a/ping", "get"),
+            "http://localhost:8081/service-a/ping"
+        );
+        assert_eq!(
+            resolve_openapi_operation_url(&doc, "/service-b/ping", "get"),
+            "http://localhost:8082/service-b/ping"
+        );
+    }
+
+    #[test]
+    fn public_export_applies_context_prefix_once_under_prefix_only() {
+        let host = MockHost::install();
+        host.set_project_root(Some("/svc"));
+        host.add_file("/svc/pom.xml", "<project><artifactId>svc</artifactId></project>");
+        host.add_file(
+            "/svc/src/main/resources/application.yml",
+            "server:\n  port: 8081\n  servlet:\n    context-path: /api\n",
+        );
+        host.add_file(
+            "/svc/src/main/java/com/demo/PingController.java",
+            "package com.demo;\n@RestController\npublic class PingController {\n    @GetMapping(\"/ping\")\n    public String ping() { return \"ok\"; }\n}\n",
+        );
+
+        let mut plugin = RestfulBox::default();
+        let evt_prefix = json!({
+            "op": "exportApis",
+            "copyOnly": false,
+            "options": {
+                "target": "openapi",
+                "projectName": "svc",
+                "filterNonHttp": true,
+                "appendBaseUrl": true,
+                "prefixOnly": true
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(evt_prefix.to_string()), &host.invocation())
+            .unwrap();
+
+        let msgs = host.view_messages();
+        let res: Value = serde_json::from_str(&msgs.last().unwrap().1).unwrap();
+        assert_eq!(res["ok"], true);
+        let doc: Value = serde_json::from_str(res["content"].as_str().unwrap()).unwrap();
+        assert_eq!(doc["openapi"], "3.0.3");
+        assert_eq!(doc["servers"][0]["url"], "http://localhost:8081");
+        assert!(doc["paths"]["/api/ping"]["get"].is_object());
+        assert!(doc["paths"].get("/ping").is_none());
+        assert_eq!(
+            resolve_openapi_operation_url(&doc, "/api/ping", "get"),
+            "http://localhost:8081/api/ping"
+        );
+
+        let evt_no_prefix = json!({
+            "op": "exportApis",
+            "copyOnly": false,
+            "options": {
+                "target": "openapi",
+                "projectName": "svc",
+                "filterNonHttp": true,
+                "appendBaseUrl": false,
+                "prefixOnly": false
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(evt_no_prefix.to_string()), &host.invocation())
+            .unwrap();
+        let msgs2 = host.view_messages();
+        let res2: Value = serde_json::from_str(&msgs2.last().unwrap().1).unwrap();
+        let doc2: Value = serde_json::from_str(res2["content"].as_str().unwrap()).unwrap();
+        assert_eq!(doc2["servers"][0]["url"], "http://localhost:8081/api");
+        assert!(doc2["paths"]["/ping"]["get"].is_object());
+        assert_eq!(
+            resolve_openapi_operation_url(&doc2, "/ping", "get"),
+            "http://localhost:8081/api/ping"
+        );
+
+        let evt_env_prefix = json!({
+            "op": "exportApis",
+            "copyOnly": false,
+            "options": {
+                "target": "openapi",
+                "projectName": "svc",
+                "filterNonHttp": true,
+                "appendBaseUrl": true,
+                "prefixOnly": true,
+                "includeEnvs": true,
+                "environments": [
+                    { "id": "dev", "name": "Dev", "baseUrl": "https://dev.example.com/api" }
+                ]
+            }
+        });
+        plugin
+            .handle(VIEW_ID, ViewEvent::Message(evt_env_prefix.to_string()), &host.invocation())
+            .unwrap();
+        let msgs3 = host.view_messages();
+        let res3: Value = serde_json::from_str(&msgs3.last().unwrap().1).unwrap();
+        let doc3: Value = serde_json::from_str(res3["content"].as_str().unwrap()).unwrap();
+        assert_eq!(doc3["servers"][0]["url"], "https://dev.example.com");
+        assert_eq!(
+            resolve_openapi_operation_url(&doc3, "/api/ping", "get"),
+            "https://dev.example.com/api/ping"
         );
     }
 }

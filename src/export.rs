@@ -142,23 +142,28 @@ pub fn effective_base_url<'a>(ep: &'a ApiEndpoint, base_url_override: Option<&'a
     ep.base_url.trim().trim_end_matches('/')
 }
 
-pub fn extract_url_prefix(base: &str) -> String {
+pub fn split_origin_and_prefix(base: &str) -> (String, String) {
     let trimmed = base.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return String::new();
+        return (String::new(), String::new());
     }
-    let after_scheme = if let Some(idx) = trimmed.find("://") {
-        &trimmed[idx + 3..]
-    } else if trimmed.starts_with('/') {
-        return trimmed.to_owned();
-    } else {
-        trimmed
-    };
-    if let Some(slash) = after_scheme.find('/') {
-        after_scheme[slash..].to_owned()
-    } else {
-        String::new()
+    if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        if let Some(slash) = after_scheme.find('/') {
+            let split_at = scheme_end + 3 + slash;
+            return (trimmed[..split_at].to_owned(), trimmed[split_at..].to_owned());
+        }
+        return (trimmed.to_owned(), String::new());
     }
+    if trimmed.starts_with('/') {
+        (String::new(), trimmed.to_owned())
+    } else {
+        (trimmed.to_owned(), String::new())
+    }
+}
+
+pub fn extract_url_prefix(base: &str) -> String {
+    split_origin_and_prefix(base).1
 }
 
 pub fn format_endpoint_path(
@@ -191,7 +196,7 @@ pub fn format_endpoint_path(
     }
 }
 
-pub fn export_endpoints(all: &[ApiEndpoint], opts: &ExportOptions) -> ExportOutput {
+pub fn export_endpoints(all: &[ApiEndpoint], opts: &ExportOptions) -> Result<ExportOutput, String> {
     let project = if opts.project_name.trim().is_empty() {
         "restfulbox-project".to_owned()
     } else {
@@ -205,7 +210,7 @@ pub fn export_endpoints(all: &[ApiEndpoint], opts: &ExportOptions) -> ExportOutp
         ExportTarget::Markdown => ("md", build_markdown(&selected, &project, opts)),
         ExportTarget::OpenApi | ExportTarget::Apifox => {
             let is_apifox = opts.target == ExportTarget::Apifox;
-            let val = build_openapi_value(
+            let val = try_build_openapi_value(
                 &selected,
                 &project,
                 opts.append_base_url,
@@ -218,7 +223,7 @@ pub fn export_endpoints(all: &[ApiEndpoint], opts: &ExportOptions) -> ExportOutp
                 opts.include_global_headers,
                 is_apifox,
                 None,
-            );
+            )?;
             (
                 if is_apifox { "apifox.openapi.json" } else { "openapi.json" },
                 serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into()),
@@ -236,11 +241,11 @@ pub fn export_endpoints(all: &[ApiEndpoint], opts: &ExportOptions) -> ExportOutp
         ),
     };
 
-    ExportOutput {
+    Ok(ExportOutput {
         filename: format!("{safe_name}.{ext}"),
         content,
         exported_count,
-    }
+    })
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -521,7 +526,7 @@ fn esc_md(s: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_openapi_value(
+pub fn try_build_openapi_value(
     selected: &[&ApiEndpoint],
     project: &str,
     append_base_url: bool,
@@ -534,32 +539,15 @@ pub fn build_openapi_value(
     include_global_headers: bool,
     apifox_extensions: bool,
     folder_override: Option<&str>,
-) -> Value {
-    let mut servers = Vec::new();
-    let mut seen_servers = BTreeSet::new();
-    if include_envs {
-        for env in environments {
-            let u = env.base_url.trim().trim_end_matches('/');
-            if !u.is_empty() && seen_servers.insert(u.to_owned()) {
-                servers.push(json!({ "url": u, "description": env.name }));
-            }
-        }
-    }
-    if servers.is_empty() {
-        let mut fallback_urls = BTreeSet::new();
-        for ep in selected {
-            let u = effective_base_url(ep, base_url_override);
-            if !u.is_empty() {
-                fallback_urls.insert(u.to_owned());
-            }
-        }
-        if fallback_urls.is_empty() {
-            servers.push(json!({ "url": "http://localhost:8080" }));
-        } else {
-            for u in fallback_urls {
-                servers.push(json!({ "url": u }));
-            }
-        }
+) -> Result<Value, String> {
+    let prefix_in_path = append_base_url && prefix_only;
+
+    struct ResolvedOp<'a> {
+        ep: &'a ApiEndpoint,
+        raw_path: String,
+        method_key: String,
+        op_server: String,
+        op: Map<String, Value>,
     }
 
     let mut multi_module_check = BTreeSet::new();
@@ -570,10 +558,66 @@ pub fn build_openapi_value(
     }
     let has_multi_modules = multi_module_check.len() > 1;
 
+    let mut applied_prefixes = BTreeSet::new();
+    let mut distinct_op_servers = Vec::new();
+    let mut seen_op_servers = BTreeSet::new();
+    let mut seen_route_keys: BTreeMap<(String, String), &ApiEndpoint> = BTreeMap::new();
+    let mut conflicts = Vec::new();
     let mut tag_set = BTreeMap::new();
-    let mut paths: Map<String, Value> = Map::new();
+    let mut resolved_ops = Vec::with_capacity(selected.len());
 
     for (idx, ep) in selected.iter().enumerate() {
+        let ep_path_norm = if ep.path.starts_with('/') {
+            ep.path.clone()
+        } else {
+            format!("/{}", ep.path)
+        };
+        let eff_base = effective_base_url(ep, base_url_override);
+        let (origin, prefix) = split_origin_and_prefix(eff_base);
+
+        let raw_path = if prefix_in_path && !prefix.is_empty() {
+            applied_prefixes.insert(prefix.clone());
+            join_paths(&prefix, &ep_path_norm)
+        } else {
+            ep_path_norm
+        };
+
+        let op_server = if prefix_in_path {
+            if !origin.is_empty() {
+                origin
+            } else if !prefix.is_empty() {
+                "/".to_owned()
+            } else {
+                "http://localhost:8080".to_owned()
+            }
+        } else if eff_base.is_empty() {
+            "http://localhost:8080".to_owned()
+        } else {
+            eff_base.to_owned()
+        };
+
+        let method_key = ep.http_method.trim().to_ascii_lowercase();
+        let route_key = (raw_path.clone(), method_key.clone());
+        if let Some(first_ep) = seen_route_keys.get(&route_key) {
+            conflicts.push(format!(
+                "{} {}（模块 [{}] {}#{} 与模块 [{}] {}#{}）",
+                ep.http_method.trim().to_ascii_uppercase(),
+                raw_path,
+                first_ep.module,
+                first_ep.controller,
+                first_ep.method_name,
+                ep.module,
+                ep.controller,
+                ep.method_name,
+            ));
+            continue;
+        }
+        seen_route_keys.insert(route_key, *ep);
+
+        if seen_op_servers.insert(op_server.clone()) {
+            distinct_op_servers.push(op_server.clone());
+        }
+
         let ctrl_name = controller_label(ep);
         let folder_path = if let Some(custom) = folder_override.map(str::trim).filter(|s| !s.is_empty()) {
             if has_multi_modules && !ep.module.trim().is_empty() {
@@ -590,14 +634,6 @@ pub fn build_openapi_value(
         tag_set
             .entry(ctrl_name.clone())
             .or_insert_with(|| format!("{} ({})", ep.controller, ep.module));
-
-        let raw_path = if append_base_url && prefix_only {
-            format_endpoint_path(ep, true, true, base_url_override)
-        } else if ep.path.starts_with('/') {
-            ep.path.clone()
-        } else {
-            format!("/{}", ep.path)
-        };
 
         let mut params = Vec::new();
         for p in &ep.path_params {
@@ -677,12 +713,78 @@ pub fn build_openapi_value(
             }),
         );
 
+        resolved_ops.push(ResolvedOp {
+            ep,
+            raw_path,
+            method_key,
+            op_server,
+            op,
+        });
+    }
+
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "OpenAPI 导出/同步检测到 {} 处同路径同方法冲突（继续操作会导致部分接口被静默覆盖丢失）：{}。建议开启“仅附加服务前缀”以保留模块 context-path、按单个模块筛选导出/同步，或改用 Markdown / Postman / RestfulBox 格式。",
+            conflicts.len(),
+            conflicts.iter().take(3).cloned().collect::<Vec<_>>().join("；")
+        ));
+    }
+
+    let mut servers = Vec::new();
+    let mut seen_servers = BTreeSet::new();
+    if include_envs {
+        for env in environments {
+            let raw_u = env.base_url.trim().trim_end_matches('/');
+            if raw_u.is_empty() {
+                continue;
+            }
+            let normalized_u = if prefix_in_path {
+                let (env_origin, env_prefix) = split_origin_and_prefix(raw_u);
+                if !env_prefix.is_empty() && applied_prefixes.contains(&env_prefix) {
+                    if env_origin.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        env_origin
+                    }
+                } else {
+                    raw_u.to_owned()
+                }
+            } else {
+                raw_u.to_owned()
+            };
+            if seen_servers.insert(normalized_u.clone()) {
+                servers.push(json!({ "url": normalized_u, "description": env.name }));
+            }
+        }
+    }
+    let has_env_servers = !servers.is_empty();
+    if !has_env_servers {
+        if distinct_op_servers.is_empty() {
+            servers.push(json!({ "url": "http://localhost:8080" }));
+        } else {
+            for u in &distinct_op_servers {
+                servers.push(json!({ "url": u }));
+            }
+        }
+    }
+
+    let attach_op_servers = !has_env_servers && distinct_op_servers.len() > 1;
+    let mut paths: Map<String, Value> = Map::new();
+    for mut item in resolved_ops {
+        if attach_op_servers {
+            let mod_hint = item.ep.module.trim();
+            let srv = if mod_hint.is_empty() {
+                json!({ "url": item.op_server })
+            } else {
+                json!({ "url": item.op_server, "description": mod_hint })
+            };
+            item.op.insert("servers".into(), Value::Array(vec![srv]));
+        }
         let path_entry = paths
-            .entry(raw_path)
+            .entry(item.raw_path)
             .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(method_map) = path_entry {
-            let method_key = ep.http_method.trim().to_ascii_lowercase();
-            method_map.insert(method_key, Value::Object(op));
+            method_map.insert(item.method_key, Value::Object(item.op));
         }
     }
 
@@ -691,7 +793,7 @@ pub fn build_openapi_value(
         .map(|(name, desc)| json!({ "name": name, "description": desc }))
         .collect();
 
-    json!({
+    Ok(json!({
         "openapi": "3.0.3",
         "info": {
             "title": project,
@@ -701,7 +803,7 @@ pub fn build_openapi_value(
         "servers": servers,
         "tags": tags,
         "paths": Value::Object(paths)
-    })
+    }))
 }
 
 pub fn infer_openapi_schema(val: &Value) -> Value {
@@ -970,7 +1072,7 @@ mod tests {
             }],
             endpoint_ids: None,
         };
-        let out = export_endpoints(&eps, &opts);
+        let out = export_endpoints(&eps, &opts).unwrap();
         assert_eq!(out.filename, "xiaowan.md");
         assert_eq!(out.exported_count, 1);
         assert!(out.content.contains("/prod-api/system/callBlacklistSet/page"));
@@ -978,7 +1080,7 @@ mod tests {
         assert!(out.content.contains("| `Authorization` | `Bearer xxx` |"));
 
         opts.target = ExportTarget::Apifox;
-        let apifox = export_endpoints(&eps, &opts);
+        let apifox = export_endpoints(&eps, &opts).unwrap();
         assert_eq!(apifox.filename, "xiaowan.apifox.openapi.json");
         assert!(apifox.content.contains("x-apifox-folder"));
     }
@@ -1006,7 +1108,7 @@ mod tests {
             global_headers: vec![],
             endpoint_ids: None,
         };
-        let out = export_endpoints(&eps, &opts);
+        let out = export_endpoints(&eps, &opts).unwrap();
         assert_eq!(out.filename, "demo.postman_collection.json");
         assert!(out.content.contains("collection/v2.1.0/collection.json"));
         assert!(out.content.contains("通话黑名单设置接口"));
