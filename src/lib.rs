@@ -1,10 +1,14 @@
+mod export;
 mod http_client;
 mod model;
 mod scanner;
 mod search;
+mod sync;
 
+use export::{ExportOptions, export_endpoints};
 use http_client::ProxyRequest;
 use model::{ApiEndpoint, ProjectScanResult};
+use sync::{SyncRequest, execute_sync};
 use openidea_plugin::language_features::{Document as ProviderDoc, GutterAction, LanguageFeatures};
 use openidea_plugin::search::{SearchPage, SearchProvider};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
@@ -101,6 +105,8 @@ impl RestfulBox {
         let mut paths = Vec::new();
         for glob in [
             "**/pom.xml",
+            "**/build.gradle",
+            "**/build.gradle.kts",
             "settings.gradle",
             "settings.gradle.kts",
             "**/application*.yml",
@@ -141,7 +147,7 @@ impl RestfulBox {
     }
 
     fn scan_cache_key(root: &str) -> String {
-        format!("restfulbox:scan:{root}")
+        format!("restfulbox:scan:v3:{root}")
     }
 
     fn load_scan_cache(root: &str) -> Option<(u64, ProjectScanResult)> {
@@ -290,7 +296,6 @@ impl Plugin for RestfulBox {
 
                 self.pending_select_id = Some(ep.id.clone());
                 host::reveal_view(VIEW_ID)?;
-                let _ = self.post_init(&proj, false);
                 let msg = json!({ "op": "selectEndpoint", "endpointId": ep.id }).to_string();
                 let _ = host::post_view_message(VIEW_ID, &msg);
                 Ok(None)
@@ -404,6 +409,52 @@ impl Views for RestfulBox {
             }
             "openPermissions" => {
                 let _ = host::open_permissions();
+            }
+            "clearPendingSelect" => {
+                self.pending_select_id = None;
+            }
+            "exportApis" => {
+                if let Some(proj) = self.active_project(ctx)
+                    && let Ok(scan) = self.get_or_scan(&proj, false)
+                    && let Some(opts_val) = v.get("options")
+                    && let Ok(opts) = serde_json::from_value::<ExportOptions>(opts_val.clone())
+                {
+                    let copy_only = v.get("copyOnly").and_then(Value::as_bool).unwrap_or(false);
+                    let out = export_endpoints(&scan.endpoints, &opts);
+                    let payload = json!({
+                        "op": "exportResult",
+                        "ok": true,
+                        "copyOnly": copy_only,
+                        "filename": out.filename,
+                        "content": out.content,
+                        "exportedCount": out.exported_count,
+                    });
+                    if let Ok(msg) = serde_json::to_string(&payload) {
+                        let _ = host::post_view_message(VIEW_ID, &msg);
+                    }
+                }
+            }
+            "syncApis" => {
+                if let Some(proj) = self.active_project(ctx)
+                    && let Ok(scan) = self.get_or_scan(&proj, false)
+                    && let Some(req_val) = v.get("config")
+                    && let Ok(req) = serde_json::from_value::<SyncRequest>(req_val.clone())
+                {
+                    let project_name = v
+                        .get("projectName")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&scan.project_name);
+                    let resp = execute_sync(
+                        &scan.endpoints,
+                        project_name,
+                        &req,
+                        Self::request_timeout_ms(),
+                    );
+                    if let Ok(msg) = serde_json::to_string(&resp) {
+                        let _ = host::post_view_message(VIEW_ID, &msg);
+                    }
+                }
             }
             _ => {}
         }

@@ -1,219 +1,30 @@
 (() => {
-  const state = {
-    projectRoot: "",
-    projectName: "",
-    defaultBaseUrl: "http://localhost:8080",
-    endpoints: [],
-    groupMode: "module_ctrl",
-    expandedModules: new Set(),
-    expandedControllers: new Set(),
-    selectedEndpointId: null,
-    searchText: "",
-    methodFilter: "ALL",
-    environments: [
-      { id: "auto", name: "自动探测 (项目配置)", baseUrl: "" },
-      { id: "local", name: "Local (8080)", baseUrl: "http://localhost:8080" },
-    ],
-    activeEnvId: "auto",
-    headers: [{ key: "Content-Type", value: "application/json", enabled: true }],
-    params: [],
-    bodyType: "json",
-    bodyText: "",
-    history: [],
-    lastResponse: null,
-    respViewMode: "body",
-    seq: 0,
-  };
-
-  const el = (id) => document.getElementById(id);
-
-  function post(payload) {
-    window.openidea.postMessage(JSON.stringify(payload));
-  }
-
-  function persistState() {
-    if (!state.projectRoot) return;
-    post({
-      op: "saveState",
-      projectRoot: state.projectRoot,
-      state: {
-        schemaVersion: 3,
-        environments: state.environments,
-        activeEnvId: state.activeEnvId,
-        groupMode: state.groupMode,
-        history: state.history.slice(0, 40),
-      },
-    });
-  }
-
-  function currentBaseUrl(ep) {
-    const env = state.environments.find((e) => e.id === state.activeEnvId);
-    if (env && env.baseUrl && env.baseUrl.trim()) {
-      return env.baseUrl.trim().replace(/\/+$/, "");
-    }
-    if (ep && ep.baseUrl) {
-      return ep.baseUrl.replace(/\/+$/, "");
-    }
-    return (state.defaultBaseUrl || "http://localhost:8080").replace(/\/+$/, "");
-  }
-
-  function filteredEndpoints() {
-    const q = state.searchText.trim().toLowerCase();
-    const mf = state.methodFilter;
-    return state.endpoints.filter((ep) => {
-      if (mf !== "ALL" && ep.httpMethod !== mf) return false;
-      if (!q) return true;
-      return (
-        ep.path.toLowerCase().includes(q) ||
-        ep.summary.toLowerCase().includes(q) ||
-        (ep.controllerSummary || "").toLowerCase().includes(q) ||
-        ep.controller.toLowerCase().includes(q) ||
-        ep.methodName.toLowerCase().includes(q) ||
-        ep.module.toLowerCase().includes(q)
-      );
-    });
-  }
-
-  function methodClass(m) {
-    if (["GET", "POST", "PUT", "DELETE", "PATCH"].includes(m)) return `m-${m}`;
-    return "m-OTHER";
-  }
-
-  function shortMethod(m) {
-    if (m === "GET") return "G";
-    if (m === "POST") return "P";
-    if (m === "PUT") return "U";
-    if (m === "DELETE") return "D";
-    return m;
-  }
-
-  function renderTree() {
-    const list = filteredEndpoints();
-    const total = state.endpoints.length;
-    el("tree-count-label").textContent =
-      list.length === total ? `共 ${total} 个接口` : `筛选 ${list.length} / ${total} 个接口`;
-
-    const container = el("tree-scroll");
-    container.innerHTML = "";
-    if (list.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "rb-muted";
-      empty.style.padding = "12px";
-      empty.textContent = total === 0 ? "未扫描到 Spring MVC / Feign / JAX-RS 接口" : "无匹配接口";
-      container.appendChild(empty);
-      return;
-    }
-
-    const byModule = new Map();
-    for (const ep of list) {
-      if (!byModule.has(ep.module)) byModule.set(ep.module, []);
-      byModule.get(ep.module).push(ep);
-    }
-
-    const searching = state.searchText.trim().length > 0 || state.methodFilter !== "ALL";
-    const singleModule = byModule.size <= 1;
-
-    if (state.groupMode === "ctrl" || (state.groupMode === "module_ctrl" && singleModule)) {
-      renderControllerGroups(container, list, searching, "");
-      return;
-    }
-
-    for (const [modName, modEps] of byModule.entries()) {
-      const modOpen = searching || state.expandedModules.has(modName);
-      const modRow = document.createElement("div");
-      modRow.className = "rb-tree-node";
-      modRow.innerHTML = `<span class="rb-caret">${modOpen ? "▾" : "▸"}</span><span class="rb-mod-label">${esc(modName)}</span><span class="rb-count-pill">${modEps.length}</span>`;
-      modRow.addEventListener("click", () => {
-        if (state.expandedModules.has(modName)) state.expandedModules.delete(modName);
-        else state.expandedModules.add(modName);
-        renderTree();
-      });
-      container.appendChild(modRow);
-
-      if (!modOpen) continue;
-
-      if (state.groupMode === "module_ctrl") {
-        renderControllerGroups(container, modEps, searching, modName);
-      } else {
-        for (const ep of modEps) container.appendChild(renderEndpointRow(ep, 22));
-      }
-    }
-  }
-
-  function renderControllerGroups(container, eps, searching, modPrefix) {
-    const byCtrl = new Map();
-    for (const ep of eps) {
-      const ctrlGroupKey = `${ep.controller}::${ep.relPath}`;
-      if (!byCtrl.has(ctrlGroupKey)) byCtrl.set(ctrlGroupKey, []);
-      byCtrl.get(ctrlGroupKey).push(ep);
-    }
-    const sortedCtrls = Array.from(byCtrl.entries()).sort((a, b) => {
-      const la = a[1][0].controllerSummary || a[1][0].controller;
-      const lb = b[1][0].controllerSummary || b[1][0].controller;
-      return la.localeCompare(lb, "zh-CN");
-    });
-    const baseIndent = modPrefix ? 20 : 8;
-    const epIndent = modPrefix ? 36 : 24;
-    for (const [ctrlKeyRaw, ctrlEps] of sortedCtrls) {
-      const ctrlKey = `${ctrlEps[0].module}::${ctrlKeyRaw}`;
-      const ctrlOpen = searching || state.expandedControllers.has(ctrlKey);
-      const ctrlRow = document.createElement("div");
-      ctrlRow.className = "rb-tree-node";
-      ctrlRow.style.paddingLeft = `${baseIndent}px`;
-      const first = ctrlEps[0];
-      const ctrlTitle = first.controllerSummary || first.controller;
-      ctrlRow.title = first.controllerSummary
-        ? `${first.controllerSummary} (${first.controller} · ${first.module})`
-        : `${first.controller} (${first.module})`;
-      ctrlRow.innerHTML = `<span class="rb-caret">${ctrlOpen ? "▾" : "▸"}</span><span class="rb-folder-icon">📁</span><span class="rb-ctrl-label">${esc(ctrlTitle)}</span><span class="rb-count-pill">${ctrlEps.length}</span>`;
-      ctrlRow.addEventListener("click", () => {
-        if (state.expandedControllers.has(ctrlKey)) state.expandedControllers.delete(ctrlKey);
-        else state.expandedControllers.add(ctrlKey);
-        renderTree();
-      });
-      container.appendChild(ctrlRow);
-      if (ctrlOpen) {
-        for (const ep of ctrlEps) container.appendChild(renderEndpointRow(ep, epIndent));
-      }
-    }
-  }
-
-  function renderEndpointRow(ep, indentPx) {
-    const row = document.createElement("div");
-    row.className = "rb-tree-node" + (state.selectedEndpointId === ep.id ? " selected" : "");
-    row.dataset.epId = ep.id;
-    row.style.paddingLeft = `${indentPx}px`;
-    const tip = ep.summary ? `${ep.httpMethod} ${ep.path}\n${ep.summary}\n${ep.relPath}:${ep.line + 1}` : `${ep.httpMethod} ${ep.path}\n${ep.relPath}:${ep.line + 1}`;
-    row.title = tip;
-    row.innerHTML = `
-      <span class="rb-method-tag ${methodClass(ep.httpMethod)}">${esc(shortMethod(ep.httpMethod))}</span>
-      ${ep.summary ? `<span class="rb-ep-summary-lead">${esc(ep.summary)}</span>` : ""}
-      <span class="rb-ep-path">${esc(ep.path)}</span>
-      <button class="rb-jump-btn" title="跳转到源码">↗</button>
-    `;
-    row.addEventListener("click", (e) => {
-      if (e.target.classList.contains("rb-jump-btn")) {
-        e.stopPropagation();
-        openSource(ep);
-        return;
-      }
-      selectEndpoint(ep);
-    });
-    row.addEventListener("dblclick", () => openSource(ep));
-    return row;
-  }
-
-  function openSource(ep) {
-    post({ op: "openLocation", path: ep.filePath, line: ep.line, column: ep.column });
-  }
+  const RB = window.__RB;
+  const {
+    state,
+    el,
+    post,
+    persistState,
+    showToast,
+    esc,
+    escAttr,
+    escapeReg,
+    countEnabledKeyed,
+    copyTextToClipboard,
+    addAndFocusRow,
+    applyDateFormatToJson,
+    openSource,
+    COMMON_HEADER_NAMES,
+    attachAutocomplete,
+  } = RB;
 
   function selectEndpoint(ep, revealInTree = false) {
     state.selectedEndpointId = ep.id;
     state.expandedModules.add(ep.module);
-    state.expandedControllers.add(`${ep.module}::${ep.controller}::${ep.relPath}`);
+    state.expandedControllers.add(RB.controllerGroupKey(ep));
 
     if (revealInTree) {
-      const visible = filteredEndpoints();
+      const visible = RB.filteredEndpoints();
       if (!visible.some((x) => x.id === ep.id)) {
         state.searchText = "";
         el("search-input").value = "";
@@ -231,7 +42,7 @@
     }
 
     state.params = (ep.queryParams || []).map((p) => ({ ...p }));
-    const base = currentBaseUrl(ep);
+    const base = RB.currentBaseUrl(ep);
     el("req-url").value = buildUrlWithParams(base + resolvedPath, state.params);
 
     const hdrs = [];
@@ -243,7 +54,7 @@
 
     if (ep.bodyJson) {
       state.bodyType = "json";
-      state.bodyText = ep.bodyJson;
+      state.bodyText = applyDateFormatToJson(ep.bodyJson);
     } else if (["POST", "PUT", "PATCH"].includes(ep.httpMethod)) {
       state.bodyType = "json";
       state.bodyText = "{}";
@@ -258,10 +69,11 @@
     renderKvList("headers-list", state.headers, "headers");
     renderKvList("params-list", state.params, "params");
     renderInfoTab(ep);
-    renderTree();
     if (revealInTree) {
-      const targetRow = Array.from(el("tree-scroll").children).find((n) => n.dataset && n.dataset.epId === ep.id);
-      if (targetRow) targetRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      RB.renderTree();
+      RB.scrollToEndpointRow(ep.id);
+    } else {
+      RB.updateTreeSelection(ep.id);
     }
   }
 
@@ -284,30 +96,46 @@
 
   function renderKvList(containerId, items, kind) {
     const box = el(containerId);
+    if (!box) return;
     box.innerHTML = "";
-    items.forEach((item, idx) => {
+    const isHeader = kind === "headers" || kind === "globalHeaders";
+    const onBadge = kind === "globalHeaders" ? RB.updateGlobalHeadersBadge : updateBadges;
+    (items || []).forEach((item, idx) => {
       const row = document.createElement("div");
       row.className = "rb-kv-row";
       row.innerHTML = `
         <input type="checkbox" ${item.enabled !== false ? "checked" : ""} />
-        <input type="text" placeholder="key" value="${escAttr(item.key || "")}" />
-        <input type="text" placeholder="value" value="${escAttr(item.value || "")}" />
+        <input type="text" placeholder="${isHeader ? "添加参数" : "key"}" value="${escAttr(item.key || "")}" />
+        <input type="text" placeholder="${kind === "globalHeaders" ? "Header Value" : "value"}" value="${escAttr(item.value || "")}" />
         <button class="rb-icon-btn" title="删除">×</button>
       `;
       const [chk, kIn, vIn, del] = row.children;
       chk.addEventListener("change", () => {
         item.enabled = chk.checked;
         if (kind === "params") syncUrlFromParams();
-        updateBadges();
+        onBadge();
       });
       kIn.addEventListener("input", () => {
         item.key = kIn.value;
         if (kind === "params") syncUrlFromParams();
+        if (isHeader) onBadge();
       });
       vIn.addEventListener("input", () => {
         item.value = vIn.value;
         if (kind === "params") syncUrlFromParams();
       });
+      if (isHeader) {
+        attachAutocomplete(kIn, () => COMMON_HEADER_NAMES, (chosen) => {
+          kIn.value = chosen;
+          item.key = chosen;
+          onBadge();
+          vIn.focus();
+        });
+        attachAutocomplete(vIn, () => RB.headerValueCandidates(kIn.value), (chosen) => {
+          vIn.value = chosen;
+          item.value = chosen;
+        });
+      }
       del.addEventListener("click", () => {
         items.splice(idx, 1);
         renderKvList(containerId, items, kind);
@@ -315,12 +143,12 @@
       });
       box.appendChild(row);
     });
-    updateBadges();
+    onBadge();
   }
 
   function updateBadges() {
-    el("badge-headers").textContent = String(state.headers.filter((h) => h.enabled !== false && h.key.trim()).length);
-    el("badge-params").textContent = String(state.params.filter((p) => p.enabled !== false && p.key.trim()).length);
+    el("badge-headers").textContent = String(countEnabledKeyed(state.headers));
+    el("badge-params").textContent = String(countEnabledKeyed(state.params));
   }
 
   function buildUrlWithParams(baseUrl, params) {
@@ -336,25 +164,133 @@
     el("req-url").value = buildUrlWithParams(el("req-url").value, state.params);
   }
 
-  function renderEnvs() {
-    const sel = el("env-select");
-    sel.innerHTML = "";
-    for (const env of state.environments) {
-      const opt = document.createElement("option");
-      opt.value = env.id;
-      opt.textContent = env.baseUrl ? `${env.name} (${env.baseUrl})` : env.name;
-      sel.appendChild(opt);
+  function runHookScript(code, ctx) {
+    if (!code || !code.trim()) return;
+    try {
+      const fn = new Function(
+        "request",
+        "headers",
+        "params",
+        "env",
+        "response",
+        "globalHeaders",
+        "vars",
+        "setEnvVar",
+        code
+      );
+      fn(
+        ctx.request,
+        ctx.headers,
+        ctx.params,
+        ctx.env,
+        ctx.response,
+        state.globalHeaders,
+        ctx.vars || {},
+        RB.setActiveEnvVar
+      );
+    } catch (_) {
+      for (const rawLine of code.split(/[\n;]+/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("//")) continue;
+        const mBracket = line.match(/^(headers|params|vars)\s*\[\s*['"]([^'"]+)['"]\s*\]\s*=\s*['"]([^'"]*)['"]\s*$/);
+        if (mBracket) {
+          if (mBracket[1] === "vars") RB.setActiveEnvVar(mBracket[2], mBracket[3]);
+          else ctx[mBracket[1]][mBracket[2]] = mBracket[3];
+          continue;
+        }
+        const mDot = line.match(/^(headers|params|vars)\.([A-Za-z0-9_$-]+)\s*=\s*['"]([^'"]*)['"]\s*$/);
+        if (mDot) {
+          if (mDot[1] === "vars") RB.setActiveEnvVar(mDot[2], mDot[3]);
+          else ctx[mDot[1]][mDot[2]] = mDot[3];
+        }
+      }
     }
-    sel.value = state.activeEnvId;
+  }
+
+  function buildPreparedRequest() {
+    const cfg = state.requestSettings || {};
+    const ep = state.endpoints.find((x) => x.id === state.selectedEndpointId) || null;
+    const vars = RB.collectEffectiveVariables(ep);
+    const method = el("req-method").value;
+    let url = RB.interpolateVars(el("req-url").value.trim(), vars);
+    const headerMap = {};
+
+    for (const gh of state.globalHeaders || []) {
+      if (gh.enabled !== false && gh.key && gh.key.trim()) {
+        headerMap[gh.key.trim()] = RB.interpolateVars(gh.value || "", vars);
+      }
+    }
+    if (cfg.userAgent && cfg.userAgent.trim() && !Object.keys(headerMap).some((k) => k.toLowerCase() === "user-agent")) {
+      headerMap["User-Agent"] = RB.interpolateVars(cfg.userAgent.trim(), vars);
+    }
+    for (const h of state.headers || []) {
+      if (h.enabled !== false && h.key && h.key.trim()) {
+        headerMap[h.key.trim()] = RB.interpolateVars(h.value || "", vars);
+      }
+    }
+
+    const paramMap = {};
+    for (const p of state.params || []) {
+      if (p.enabled !== false && p.key && p.key.trim()) {
+        paramMap[p.key.trim()] = RB.interpolateVars(p.value || "", vars);
+      }
+    }
+
+    const bodyType = el("body-type").value;
+    const rawBody = bodyType === "none" ? null : RB.interpolateVars(el("req-body").value, vars);
+    const reqObj = { method, url, body: rawBody };
+
+    if (cfg.enablePreScript && cfg.preScript && cfg.preScript.trim()) {
+      runHookScript(cfg.preScript, {
+        request: reqObj,
+        headers: headerMap,
+        params: paramMap,
+        env: RB.activeEnvironment(),
+        response: null,
+        vars,
+      });
+      url = RB.interpolateVars(reqObj.url || url, vars);
+      const extraQs = Object.entries(paramMap)
+        .filter(([k]) => !state.params.some((p) => p.enabled !== false && p.key.trim() === k))
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&");
+      if (extraQs) {
+        url += (url.includes("?") ? "&" : "?") + extraQs;
+      }
+    }
+
+    return {
+      method: reqObj.method || method,
+      url,
+      headers: Object.entries(headerMap),
+      body: reqObj.body,
+      timeoutMs: Number(cfg.timeoutMs) > 0 ? Number(cfg.timeoutMs) : undefined,
+    };
+  }
+
+  function buildCurlCommand() {
+    const prep = buildPreparedRequest();
+    const cfg = state.requestSettings || {};
+    const q = (s) => `'${String(s || "").replace(/'/g, `'\\''`)}'`;
+    const parts = [`curl -X ${prep.method} ${q(prep.url)}`];
+    for (const [k, v] of prep.headers) {
+      parts.push(`-H ${q(`${k}: ${v}`)}`);
+    }
+    if (prep.body && !["GET", "HEAD"].includes(prep.method)) {
+      let bodyStr = prep.body;
+      if (cfg.compactCurlJson) {
+        try {
+          bodyStr = JSON.stringify(JSON.parse(bodyStr));
+        } catch (_) {}
+      }
+      parts.push(`-d ${q(bodyStr)}`);
+    }
+    return cfg.multilineCurl ? parts.join(" \\\n  ") : parts.join(" ");
   }
 
   function sendCurrentRequest() {
-    const method = el("req-method").value;
-    const url = el("req-url").value.trim();
-    const hdrs = state.headers
-      .filter((h) => h.enabled !== false && h.key.trim())
-      .map((h) => [h.key.trim(), h.value || ""]);
-    const body = el("body-type").value === "none" ? null : el("req-body").value;
+    const cfg = state.requestSettings || {};
+    const prep = buildPreparedRequest();
 
     state.seq += 1;
     const seq = state.seq;
@@ -364,20 +300,30 @@
     el("resp-settings-banner").classList.add("hidden");
     el("resp-output").textContent = "正在请求...";
 
-    state.history.unshift({
-      method,
-      url,
-      headers: JSON.parse(JSON.stringify(state.headers)),
-      params: JSON.parse(JSON.stringify(state.params)),
-      bodyType: el("body-type").value,
-      bodyText: el("req-body").value,
-      ts: new Date().toLocaleTimeString(),
-    });
-    state.history = state.history.slice(0, 40);
-    renderHistory();
-    persistState();
+    if (cfg.saveHistory !== false) {
+      state.history.unshift({
+        method: prep.method,
+        url: prep.url,
+        headers: JSON.parse(JSON.stringify(state.headers)),
+        params: JSON.parse(JSON.stringify(state.params)),
+        bodyType: el("body-type").value,
+        bodyText: el("req-body").value,
+        ts: new Date().toLocaleTimeString(),
+      });
+      state.history = state.history.slice(0, 40);
+      renderHistory();
+      persistState();
+    }
 
-    post({ op: "sendRequest", seq, method, url, headers: hdrs, body });
+    post({
+      op: "sendRequest",
+      seq,
+      method: prep.method,
+      url: prep.url,
+      headers: prep.headers,
+      body: prep.body,
+      timeoutMs: prep.timeoutMs,
+    });
   }
 
   function renderResponse(resp) {
@@ -412,6 +358,19 @@
     }
 
     renderResponseContent();
+
+    const cfg = state.requestSettings || {};
+    if (cfg.enablePostScript && cfg.postScript && cfg.postScript.trim()) {
+      const hdrMap = {};
+      for (const [k, v] of resp.headers || []) hdrMap[k] = v;
+      runHookScript(cfg.postScript, {
+        request: null,
+        headers: hdrMap,
+        params: {},
+        env: RB.activeEnvironment(),
+        response: { status: resp.status, ok: resp.ok, body: resp.body, headers: hdrMap },
+      });
+    }
   }
 
   function renderResponseContent() {
@@ -444,7 +403,7 @@
       const row = document.createElement("div");
       row.className = "rb-history-row";
       row.innerHTML = `
-        <span class="rb-method-tag ${methodClass(h.method)}">${esc(h.method)}</span>
+        <span class="rb-method-tag ${RB.methodClass(h.method)}">${esc(h.method)}</span>
         <span class="rb-ep-path">${esc(h.url)}</span>
         <span class="rb-count-pill">${esc(h.ts || "")}</span>
       `;
@@ -467,38 +426,6 @@
     document.querySelectorAll(".rb-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${name}`));
   }
 
-  function openEnvModal() {
-    renderEnvEditorRows();
-    el("env-modal").classList.remove("hidden");
-  }
-
-  function renderEnvEditorRows() {
-    const box = el("env-editor-list");
-    box.innerHTML = "";
-    state.environments.forEach((env, idx) => {
-      const row = document.createElement("div");
-      row.className = "rb-env-item";
-      const isAuto = env.id === "auto";
-      row.innerHTML = `
-        <input type="text" value="${escAttr(env.name)}" placeholder="环境名" ${isAuto ? "disabled" : ""} />
-        <input type="text" value="${escAttr(env.baseUrl)}" placeholder="${isAuto ? "留空则自动读取 application.yml" : "http://localhost:8080"}" ${isAuto ? "disabled" : ""} />
-        <button class="rb-icon-btn" ${isAuto ? "disabled" : ""} title="删除">×</button>
-      `;
-      const [nIn, uIn, del] = row.children;
-      nIn.addEventListener("input", () => (env.name = nIn.value));
-      uIn.addEventListener("input", () => (env.baseUrl = uIn.value));
-      del.addEventListener("click", () => {
-        if (!isAuto) {
-          state.environments.splice(idx, 1);
-          if (state.activeEnvId === env.id) state.activeEnvId = "auto";
-          renderEnvEditorRows();
-        }
-      });
-      box.appendChild(row);
-    });
-  }
-
-  // Draggable splitter
   const splitter = el("splitter");
   const treePane = el("tree-pane");
   const splitContainer = el("split-container");
@@ -512,60 +439,16 @@
   });
   window.addEventListener("mouseup", () => (dragging = false));
 
-  // Event wiring
   document.querySelectorAll(".rb-tab").forEach((b) =>
     b.addEventListener("click", () => switchTab(b.dataset.tab))
   );
-
   el("btn-refresh").addEventListener("click", () => post({ op: "refresh" }));
-  el("btn-settings").addEventListener("click", () => post({ op: "openSettings" }));
   el("btn-open-settings-grant").addEventListener("click", () => post({ op: "openSettings" }));
-
-  el("search-input").addEventListener("input", (e) => {
-    state.searchText = e.target.value;
-    el("btn-clear-search").classList.toggle("hidden", !state.searchText);
-    renderTree();
-  });
-  el("btn-clear-search").addEventListener("click", () => {
-    state.searchText = "";
-    el("search-input").value = "";
-    el("btn-clear-search").classList.add("hidden");
-    renderTree();
-  });
-  el("method-filter").addEventListener("change", (e) => {
-    state.methodFilter = e.target.value;
-    renderTree();
-  });
-  const GROUP_MODES = ["module_ctrl", "ctrl", "module"];
-  const GROUP_MODE_TITLES = {
-    module_ctrl: "当前分组：模块 › 控制器注释（点击切换）",
-    ctrl: "当前分组：按控制器注释（点击切换）",
-    module: "当前分组：仅按模块（点击切换）",
-  };
-  el("btn-group-mode").addEventListener("click", () => {
-    const idx = GROUP_MODES.indexOf(state.groupMode);
-    state.groupMode = GROUP_MODES[(idx + 1) % GROUP_MODES.length];
-    el("btn-group-mode").title = GROUP_MODE_TITLES[state.groupMode];
-    persistState();
-    renderTree();
-  });
-  el("btn-expand-all").addEventListener("click", () => {
-    state.endpoints.forEach((e) => {
-      state.expandedModules.add(e.module);
-      state.expandedControllers.add(`${e.module}::${e.controller}::${e.relPath}`);
-    });
-    renderTree();
-  });
-  el("btn-collapse-all").addEventListener("click", () => {
-    state.expandedModules.clear();
-    state.expandedControllers.clear();
-    renderTree();
-  });
 
   el("btn-new-req").addEventListener("click", () => {
     state.selectedEndpointId = null;
     el("req-method").value = "GET";
-    el("req-url").value = currentBaseUrl(null) + "/";
+    el("req-url").value = RB.currentBaseUrl(null) + "/";
     state.headers = [{ key: "Content-Type", value: "application/json", enabled: true }];
     state.params = [];
     el("body-type").value = "none";
@@ -573,43 +456,27 @@
     el("selected-ep-hint").textContent = "新建请求";
     renderKvList("headers-list", state.headers, "headers");
     renderKvList("params-list", state.params, "params");
-    renderTree();
+    RB.renderTree();
   });
 
-  el("env-select").addEventListener("change", (e) => {
-    state.activeEnvId = e.target.value;
-    persistState();
-    const ep = state.endpoints.find((x) => x.id === state.selectedEndpointId);
-    if (ep) selectEndpoint(ep);
+  el("btn-copy-curl").addEventListener("click", () => {
+    copyTextToClipboard(
+      buildCurlCommand(),
+      () => showToast("已复制 cURL 命令"),
+      () => showToast("复制 cURL 失败")
+    );
   });
-
-  el("btn-manage-env").addEventListener("click", openEnvModal);
-  el("btn-close-env-modal").addEventListener("click", () => el("env-modal").classList.add("hidden"));
-  el("btn-add-env-row").addEventListener("click", () => {
-    state.environments.push({
-      id: `env_${Date.now()}`,
-      name: "测试环境",
-      baseUrl: "https://api.example.com",
-    });
-    renderEnvEditorRows();
-  });
-  el("btn-save-envs").addEventListener("click", () => {
-    el("env-modal").classList.add("hidden");
-    renderEnvs();
-    persistState();
-    const ep = state.endpoints.find((x) => x.id === state.selectedEndpointId);
-    if (ep) selectEndpoint(ep);
-  });
-
   el("btn-send").addEventListener("click", sendCurrentRequest);
   el("req-url").addEventListener("keydown", (e) => {
     if (e.key === "Enter") sendCurrentRequest();
   });
-
-  el("btn-add-header").addEventListener("click", () => {
-    state.headers.push({ key: "", value: "", enabled: true });
-    renderKvList("headers-list", state.headers, "headers");
-  });
+  el("btn-add-header").addEventListener("click", () =>
+    addAndFocusRow(state.headers, "headers-list", () => renderKvList("headers-list", state.headers, "headers"), {
+      key: "",
+      value: "",
+      enabled: true,
+    })
+  );
   el("btn-add-param").addEventListener("click", () => {
     state.params.push({ key: "", value: "", enabled: true });
     renderKvList("params-list", state.params, "params");
@@ -626,14 +493,23 @@
     renderResponseContent();
   });
   el("btn-copy-resp").addEventListener("click", () => {
-    if (navigator.clipboard && el("resp-output").textContent) {
-      navigator.clipboard.writeText(el("resp-output").textContent).catch(() => {});
-    }
+    if (el("resp-output").textContent) copyTextToClipboard(el("resp-output").textContent);
   });
   el("btn-clear-history").addEventListener("click", () => {
     state.history = [];
     renderHistory();
     persistState();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      RB.hideContextMenu();
+      el("export-modal").classList.add("hidden");
+      el("sync-modal").classList.add("hidden");
+      if (!el("settings-modal").classList.contains("hidden")) {
+        RB.closeSettingsModal(true);
+      }
+    }
   });
 
   window.openidea.onMessage((raw) => {
@@ -648,57 +524,60 @@
       state.projectName = msg.projectName || "project";
       state.defaultBaseUrl = msg.defaultBaseUrl || "http://localhost:8080";
       state.endpoints = (msg.scan && msg.scan.endpoints) || [];
+      state.webModules = (msg.scan && msg.scan.webModules) || [];
+      state.detectedModuleBaseUrls = (msg.scan && msg.scan.moduleBaseUrls) || {};
       el("project-badge").textContent = state.projectName;
       el("scan-elapsed").textContent = msg.scan ? `${msg.scan.elapsedMs}ms` : "";
 
       if (msg.savedState) {
         if (Array.isArray(msg.savedState.environments) && msg.savedState.environments.length > 0) {
-          state.environments = msg.savedState.environments;
+          state.environments = RB.normalizeEnvs(msg.savedState.environments);
         }
         if (msg.savedState.activeEnvId) state.activeEnvId = msg.savedState.activeEnvId;
-        if (msg.savedState.schemaVersion >= 3 && GROUP_MODES.includes(msg.savedState.groupMode)) {
+        state.editingEnvId = state.activeEnvId || "auto";
+        if (msg.savedState.schemaVersion >= 4 && RB.GROUP_MODES.includes(msg.savedState.groupMode)) {
           state.groupMode = msg.savedState.groupMode;
         } else {
           state.groupMode = "module_ctrl";
         }
-        el("btn-group-mode").title = GROUP_MODE_TITLES[state.groupMode];
-        if (Array.isArray(msg.savedState.history)) {
-          state.history = msg.savedState.history;
+        RB.syncGroupModeButton();
+        if (Array.isArray(msg.savedState.history)) state.history = msg.savedState.history;
+        if (msg.savedState.syncConfig && typeof msg.savedState.syncConfig === "object") {
+          state.syncConfig = { ...state.syncConfig, ...msg.savedState.syncConfig };
+        }
+        if (Array.isArray(msg.savedState.globalVars)) state.globalVars = msg.savedState.globalVars;
+        if (Array.isArray(msg.savedState.globalHeaders)) state.globalHeaders = msg.savedState.globalHeaders;
+        if (msg.savedState.requestSettings && typeof msg.savedState.requestSettings === "object") {
+          state.requestSettings = { ...state.requestSettings, ...msg.savedState.requestSettings };
         }
       }
       if (msg.scan && msg.scan.modules && msg.scan.modules.length <= 2) {
         msg.scan.modules.forEach((m) => state.expandedModules.add(m));
       }
-      renderEnvs();
+      RB.renderEnvs();
       renderHistory();
       renderKvList("headers-list", state.headers, "headers");
       renderKvList("params-list", state.params, "params");
-      renderTree();
+      RB.renderTree();
       if (msg.pendingSelectId) {
         const ep = state.endpoints.find((x) => x.id === msg.pendingSelectId);
         if (ep) selectEndpoint(ep, true);
       }
     } else if (msg.op === "httpResponse") {
       renderResponse(msg);
+    } else if (RB.handleExportSyncMessage(msg)) {
+      // handled in export-sync.js
     } else if (msg.op === "selectEndpoint") {
       const ep = state.endpoints.find((x) => x.id === msg.endpointId);
-      if (ep) selectEndpoint(ep, true);
+      if (ep) {
+        selectEndpoint(ep, true);
+        post({ op: "clearPendingSelect" });
+      } else {
+        post({ op: "refresh" });
+      }
     }
   });
 
-  function esc(s) {
-    return String(s || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-  function escAttr(s) {
-    return esc(s).replace(/'/g, "&#39;");
-  }
-  function escapeReg(s) {
-    return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
+  Object.assign(RB, { selectEndpoint, renderKvList });
   post({ op: "ready" });
 })();

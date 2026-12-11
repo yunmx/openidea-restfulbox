@@ -18,7 +18,12 @@
 
     <!-- 工具栏 -->
     <div class="rb-toolbar">
-      <button id="btn-refresh" class="rb-icon-btn" title="刷新接口索引">↻</button>
+      <button id="btn-refresh" class="rb-icon-btn" title="刷新接口索引">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.25 4.25V7.25H10.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M12.9 6.9A5.25 5.25 0 1 0 12.1 11.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+        </svg>
+      </button>
       <div class="rb-search-wrap">
         <input id="search-input" type="text" placeholder="搜索 URL / 注释 / 类名 / 模块..." />
         <button id="btn-clear-search" class="rb-clear-btn hidden" title="清除">×</button>
@@ -31,10 +36,28 @@
         <option value="DELETE">DELETE</option>
         <option value="PATCH">PATCH</option>
       </select>
-      <button id="btn-group-mode" class="rb-icon-btn" title="当前分组：模块 › 控制器注释（点击切换）">▤</button>
-      <button id="btn-expand-all" class="rb-icon-btn" title="全部展开">⊞</button>
-      <button id="btn-collapse-all" class="rb-icon-btn" title="全部收起">⊟</button>
-      <button id="btn-settings" class="rb-icon-btn" title="插件设置">⚙</button>
+      <button id="btn-group-mode" class="rb-icon-btn" title="当前分组：模块 › 控制器注释/Tag（点击切换）">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M5.75 2.75V13.25M5.75 6.5H13.75M5.75 9.75H13.75" stroke="currentColor" stroke-width="1.25"/>
+        </svg>
+      </button>
+      <button id="btn-expand-all" class="rb-icon-btn" title="全部展开">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M5 5.25L8 2.5L11 5.25M5 10.75L8 13.5L11 10.75M3 8H13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button id="btn-collapse-all" class="rb-icon-btn" title="全部收起">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M5 2.75L8 5.5L11 2.75M5 13.25L8 10.5L11 13.25M3 8H13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button id="btn-settings" class="rb-icon-btn" title="插件设置">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M6.85 2.05C7.05 1.55 7.45 1.35 8 1.35C8.55 1.35 8.95 1.55 9.15 2.05L9.45 2.85C9.78 2.96 10.09 3.12 10.38 3.31L11.15 2.98C11.63 2.78 12.14 2.92 12.48 3.32C12.82 3.72 12.88 4.24 12.63 4.7L12.22 5.45C12.41 5.75 12.56 6.08 12.66 6.43L13.48 6.72C13.98 6.9 14.25 7.34 14.25 8C14.25 8.66 13.98 9.1 13.48 9.28L12.66 9.57C12.56 9.92 12.41 10.25 12.22 10.55L12.63 11.3C12.88 11.76 12.82 12.28 12.48 12.68C12.14 13.08 11.63 13.22 11.15 13.02L10.38 12.69C10.09 12.88 9.78 13.04 9.45 13.15L9.15 13.95C8.95 14.45 8.55 14.65 8 14.65C7.45 14.65 7.05 14.45 6.85 13.95L6.55 13.15C6.22 13.04 5.91 12.88 5.62 12.69L4.85 13.02C4.37 13.22 3.86 13.08 3.52 12.68C3.18 12.28 3.12 11.76 3.37 11.3L3.78 10.55C3.59 10.25 3.44 9.92 3.34 9.57L2.52 9.28C2.02 9.1 1.75 8.66 1.75 8C1.75 7.34 2.02 6.9 2.52 6.72L3.34 6.43C3.44 6.08 3.59 5.75 3.78 5.45L3.37 4.7C3.12 4.24 3.18 3.72 3.52 3.32C3.86 2.92 4.37 2.78 4.85 2.98L5.62 3.31C5.91 3.12 6.22 2.96 6.55 2.85L6.85 2.05Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+          <circle cx="8" cy="8" r="2.15" stroke="currentColor" stroke-width="1.2"/>
+        </svg>
+      </button>
     </div>
 
     <!-- 主分割区域：上树下请求 -->
@@ -45,7 +68,9 @@
           <span id="tree-count-label">正在扫描接口...</span>
           <span id="scan-elapsed" class="rb-muted"></span>
         </div>
-        <div id="tree-scroll" class="rb-tree-scroll"></div>
+        <div id="tree-scroll" class="rb-tree-scroll">
+          <div id="tree-list" class="rb-tree-list"></div>
+        </div>
       </section>
 
       <div id="splitter" class="rb-splitter" title="拖动调整上下高度"></div>
@@ -55,7 +80,11 @@
         <div class="rb-env-bar">
           <button id="btn-new-req" class="rb-btn-sm">New</button>
           <select id="env-select" class="rb-select-sm rb-env-select" title="选择运行环境"></select>
-          <button id="btn-manage-env" class="rb-icon-btn" title="管理环境地址与公共请求头">✎</button>
+          <button id="btn-manage-env" class="rb-icon-btn" title="管理环境地址与公共请求头">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M11.4 2.65L13.35 4.6L5.55 12.4L3 13L3.6 10.45L11.4 2.65Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            </svg>
+          </button>
           <span id="selected-ep-hint" class="rb-ep-hint"></span>
         </div>
 
@@ -70,6 +99,7 @@
             <option value="OPTIONS">OPTIONS</option>
           </select>
           <input id="req-url" class="rb-url-input" type="text" placeholder="http://localhost:8080/api/..." />
+          <button id="btn-copy-curl" class="rb-btn-sm" title="复制为 cURL 命令">cURL</button>
           <button id="btn-send" class="rb-send-btn">Send</button>
         </div>
 
@@ -149,23 +179,307 @@
       </section>
     </div>
 
-    <!-- 环境配置弹窗 -->
-    <div id="env-modal" class="rb-modal hidden">
-      <div class="rb-modal-card">
+    <!-- RestfulBox 请求设置弹窗（请求 / 环境变量 / 请求头） -->
+    <div id="settings-modal" class="rb-modal hidden">
+      <div class="rb-modal-card rb-modal-settings">
         <div class="rb-modal-head">
-          <span>环境管理</span>
-          <button id="btn-close-env-modal" class="rb-icon-btn">×</button>
+          <span>RestfulBox › 接口请求 › 请求设置</span>
+          <button id="btn-close-settings-modal" class="rb-icon-btn">×</button>
         </div>
-        <div class="rb-modal-body">
-          <div id="env-editor-list" class="rb-env-editor-list"></div>
-          <button id="btn-add-env-row" class="rb-btn-link">+ 新增环境</button>
+        <div class="rb-modal-body rb-form-body">
+          <div class="rb-cfg-top-bar">
+            <span class="rb-cfg-label">项目:</span>
+            <span id="cfg-project-name" class="rb-project-badge">project</span>
+            <button id="btn-cfg-refresh" class="rb-btn-sm" title="重新加载项目配置并刷新接口">刷新</button>
+            <button id="btn-cfg-export" class="rb-btn-sm" title="导出请求设置、环境变量与全局请求头">导出</button>
+            <button id="btn-cfg-import" class="rb-btn-sm" title="导入 JSON 配置文件">导入</button>
+            <div class="rb-spacer"></div>
+            <button id="btn-cfg-ide-settings" class="rb-btn-sm" title="打开 OpenIDEA 插件授权与网络设置">IDE 授权设置</button>
+          </div>
+
+          <div class="rb-seg-tabs" role="tablist">
+            <button class="rb-seg-tab active" data-cfg-tab="request">请求</button>
+            <button class="rb-seg-tab" data-cfg-tab="envs">环境变量</button>
+            <button class="rb-seg-tab" data-cfg-tab="headers">请求头 <span id="cfg-global-hdr-count" class="rb-tab-badge">0</span></button>
+          </div>
+
+          <!-- Tab 1: 请求 -->
+          <div id="cfg-panel-request" class="rb-cfg-panel active">
+            <div class="rb-cfg-group-title">通用配置</div>
+            <div class="rb-cfg-rows">
+              <label class="rb-check-opt">
+                <input type="checkbox" id="cfg-save-history" checked />
+                <span>保存请求日志</span>
+              </label>
+
+              <div class="rb-cfg-script-row">
+                <label class="rb-check-opt">
+                  <input type="checkbox" id="cfg-enable-pre" />
+                  <span>请求前置脚本:</span>
+                </label>
+                <div class="rb-cfg-input-wrap">
+                  <input id="cfg-pre-script" class="rb-input-text" type="text" placeholder="例如: headers['X-Sign'] = '123'; 或点击右侧选择 .js 文件" />
+                  <button id="btn-pick-pre-script" class="rb-icon-btn" title="从文件加载前置脚本">📂</button>
+                  <span class="rb-help-badge" title="发送请求前执行 JS 语句，可用变量: headers, params, env, request">?</span>
+                </div>
+              </div>
+
+              <div class="rb-cfg-script-row">
+                <label class="rb-check-opt">
+                  <input type="checkbox" id="cfg-enable-post" />
+                  <span>请求后置脚本:</span>
+                </label>
+                <div class="rb-cfg-input-wrap">
+                  <input id="cfg-post-script" class="rb-input-text" type="text" placeholder="例如: if(response.status===200) ... 或点击右侧选择 .js 文件" />
+                  <button id="btn-pick-post-script" class="rb-icon-btn" title="从文件加载后置脚本">📂</button>
+                  <span class="rb-help-badge" title="收到响应后执行 JS 语句，可用变量: response (status, body, headers), globalHeaders">?</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="rb-cfg-group-title">HTTP 配置</div>
+            <div class="rb-grid-form rb-cfg-http-grid">
+              <label for="cfg-timeout-ms">HTTP请求超时(毫秒):</label>
+              <input id="cfg-timeout-ms" class="rb-input-text rb-input-num" type="number" min="0" step="500" value="0" title="0 表示使用 IDE 插件默认超时 (30000ms)" />
+
+              <label for="cfg-download-dir">下载目录:</label>
+              <input id="cfg-download-dir" class="rb-input-text" type="text" placeholder="默认使用 IDE 原生保存文件对话框选择路径" />
+
+              <label for="cfg-date-format">日期数据格式:</label>
+              <select id="cfg-date-format" class="rb-select-sm">
+                <option value="timestamp(ms)">timestamp(ms)</option>
+                <option value="timestamp(s)">timestamp(s)</option>
+                <option value="yyyy-MM-dd HH:mm:ss">yyyy-MM-dd HH:mm:ss</option>
+                <option value="yyyy-MM-dd">yyyy-MM-dd</option>
+                <option value="ISO-8601">ISO-8601</option>
+              </select>
+
+              <label for="cfg-user-agent">User-Agent:</label>
+              <input id="cfg-user-agent" class="rb-input-text" type="text" placeholder="留空则不额外添加 User-Agent 请求头" />
+            </div>
+
+            <div class="rb-cfg-rows rb-cfg-subchecks">
+              <label class="rb-check-opt">
+                <input type="checkbox" id="cfg-multiline-curl" />
+                <span>生成多行 cURL 片段</span>
+              </label>
+              <label class="rb-check-opt">
+                <input type="checkbox" id="cfg-compact-curl-json" />
+                <span>复制 cURL 时压缩 JSON 数据</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Tab 2: 环境变量 (参照 Apifox 多环境 + 多变量 + 模块前置 URL) -->
+          <div id="cfg-panel-envs" class="rb-cfg-panel">
+            <div class="rb-apifox-env-wrap">
+              <aside class="rb-env-sidebar">
+                <div class="rb-env-side-group">全局</div>
+                <button id="btn-select-global-vars" class="rb-env-side-item" type="button">
+                  <span class="rb-env-badge badge-global">V</span>
+                  <span class="rb-env-side-name">全局变量</span>
+                  <span id="cfg-global-var-count" class="rb-count-pill">0</span>
+                </button>
+                <div class="rb-env-side-group">环境</div>
+                <div id="env-sidebar-list" class="rb-env-sidebar-list"></div>
+                <button id="btn-add-env-row" class="rb-btn-link rb-env-add-btn" type="button">+ 新建环境</button>
+              </aside>
+              <div id="env-detail-pane" class="rb-env-detail"></div>
+            </div>
+          </div>
+
+          <!-- Tab 3: 请求头 (全局) -->
+          <div id="cfg-panel-headers" class="rb-cfg-panel">
+            <div class="rb-kv-actions">
+              <button id="btn-add-global-header" class="rb-btn-link">+ 添加全局请求头</button>
+              <span class="rb-muted">启用的全局请求头会自动附加到每次请求及导出配置中</span>
+            </div>
+            <div id="global-headers-list" class="rb-kv-list"></div>
+          </div>
         </div>
-        <div class="rb-modal-foot">
-          <button id="btn-save-envs" class="rb-send-btn">保存环境</button>
+        <div class="rb-modal-foot rb-modal-actions">
+          <div class="rb-spacer"></div>
+          <button id="btn-cancel-settings" class="rb-btn-sm">取消</button>
+          <button id="btn-apply-settings" class="rb-btn-sm">应用</button>
+          <button id="btn-save-settings" class="rb-send-btn">确定</button>
         </div>
       </div>
     </div>
+
+    <!-- 接口树右键菜单 -->
+    <div id="tree-context-menu" class="rb-context-menu hidden" role="menu">
+      <div id="ctx-target-label" class="rb-ctx-header"></div>
+      <button id="ctx-sync-btn" class="rb-ctx-item" role="menuitem">同步</button>
+      <button id="ctx-export-btn" class="rb-ctx-item" role="menuitem">导出</button>
+    </div>
+
+    <!-- 导出接口弹窗 -->
+    <div id="export-modal" class="rb-modal hidden">
+      <div class="rb-modal-card rb-modal-wide">
+        <div class="rb-modal-head">
+          <span>[RestfulBox] 导出接口</span>
+          <button id="btn-close-export-modal" class="rb-icon-btn">×</button>
+        </div>
+        <div class="rb-modal-body rb-form-body">
+          <div class="rb-form-section">
+            <div class="rb-form-label">导出目标</div>
+            <div class="rb-radio-row">
+              <label class="rb-check-opt"><input type="radio" name="exp-target" value="markdown" checked /> Markdown</label>
+              <label class="rb-check-opt"><input type="radio" name="exp-target" value="openapi" /> OpenAPI</label>
+              <label class="rb-check-opt"><input type="radio" name="exp-target" value="postman" /> Postman</label>
+              <label class="rb-check-opt"><input type="radio" name="exp-target" value="apifox" /> Apifox</label>
+              <label class="rb-check-opt"><input type="radio" name="exp-target" value="restfulBox" /> RestfulBox</label>
+            </div>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">导出范围</div>
+            <div class="rb-radio-row">
+              <label class="rb-check-opt"><input type="radio" name="exp-scope" value="all" /> <span id="exp-scope-all-label">导出全部(0)</span></label>
+              <label class="rb-check-opt"><input type="radio" name="exp-scope" value="selected" checked /> <span id="exp-scope-sel-label">导出选中接口(0)</span></label>
+            </div>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">导出环境变量</div>
+            <label class="rb-check-opt">
+              <input type="checkbox" id="exp-include-envs" />
+              <span id="exp-envs-hint">包含当前环境配置</span>
+            </label>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">导出全局请求头</div>
+            <label class="rb-check-opt">
+              <input type="checkbox" id="exp-include-headers" />
+              <span id="exp-headers-hint">包含当前请求公共请求头</span>
+            </label>
+          </div>
+
+          <div class="rb-form-section rb-form-options">
+            <div class="rb-form-label">导出选项</div>
+            <div class="rb-inline-field">
+              <span>项目名称:</span>
+              <input id="exp-project-name" class="rb-input-text" type="text" placeholder="project" />
+            </div>
+            <label class="rb-check-opt">
+              <input type="checkbox" id="exp-filter-http" checked />
+              <span>过滤掉非 HTTP 接口</span>
+            </label>
+            <div class="rb-inline-checks">
+              <label class="rb-check-opt">
+                <input type="checkbox" id="exp-append-base" />
+                <span>拼接环境变量中的 baseUrl</span>
+              </label>
+              <label class="rb-check-opt rb-sub-opt">
+                <input type="checkbox" id="exp-prefix-only" disabled />
+                <span>不包括域名，仅前缀部分</span>
+              </label>
+            </div>
+            <div class="rb-inline-field">
+              <span>Body参数格式:</span>
+              <label class="rb-check-opt"><input type="radio" name="exp-body-format" value="json" checked /> JSON</label>
+              <label class="rb-check-opt"><input type="radio" name="exp-body-format" value="document" /> Document</label>
+            </div>
+          </div>
+          <div id="exp-status" class="rb-dialog-status hidden"></div>
+        </div>
+        <div class="rb-modal-foot rb-modal-actions">
+          <button id="btn-copy-export" class="rb-btn-sm">复制内容</button>
+          <div class="rb-spacer"></div>
+          <button id="btn-cancel-export" class="rb-btn-sm">取消</button>
+          <button id="btn-confirm-export" class="rb-send-btn">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 同步接口弹窗 -->
+    <div id="sync-modal" class="rb-modal hidden">
+      <div class="rb-modal-card rb-modal-wide">
+        <div class="rb-modal-head">
+          <span>[RestfulBox] 同步接口</span>
+          <button id="btn-close-sync-modal" class="rb-icon-btn">×</button>
+        </div>
+        <div class="rb-modal-body rb-form-body">
+          <div class="rb-form-section">
+            <div class="rb-form-label">同步平台</div>
+            <div class="rb-radio-row">
+              <label class="rb-check-opt"><input type="radio" name="sync-platform" value="apifox" checked /> Apifox</label>
+              <label class="rb-check-opt"><input type="radio" name="sync-platform" value="yapi" /> YApi</label>
+              <label class="rb-check-opt"><input type="radio" name="sync-platform" value="custom" /> 自定义 OpenAPI</label>
+            </div>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">同步范围</div>
+            <div class="rb-radio-row">
+              <label class="rb-check-opt"><input type="radio" name="sync-scope" value="all" /> <span id="sync-scope-all-label">同步全部(0)</span></label>
+              <label class="rb-check-opt"><input type="radio" name="sync-scope" value="selected" checked /> <span id="sync-scope-sel-label">同步选中接口(0)</span></label>
+            </div>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">连接配置（按项目自动保存）</div>
+            <div class="rb-grid-form">
+              <label for="sync-server-url">服务地址</label>
+              <input id="sync-server-url" class="rb-input-text" type="text" placeholder="https://api.apifox.com" />
+
+              <label id="lbl-sync-project-id" for="sync-project-id">项目 ID</label>
+              <input id="sync-project-id" class="rb-input-text" type="text" placeholder="Apifox Project ID" />
+
+              <label for="sync-token">访问令牌</label>
+              <input id="sync-token" class="rb-input-text" type="password" placeholder="Token / Access Token" />
+
+              <label id="lbl-sync-overwrite" for="sync-ep-overwrite">覆盖策略</label>
+              <select id="sync-ep-overwrite" class="rb-select-sm">
+                <option value="AUTO_MERGE">智能合并 (AUTO_MERGE)</option>
+                <option value="OVERWRITE_EXISTING">覆盖已有接口 (OVERWRITE_EXISTING)</option>
+                <option value="KEEP_EXISTING">保留已有接口 (KEEP_EXISTING)</option>
+              </select>
+
+              <label id="lbl-sync-folder" for="sync-folder-name">目录前缀</label>
+              <input id="sync-folder-name" class="rb-input-text" type="text" placeholder="可选，留空则按模块/控制器注释分组" />
+
+              <label id="lbl-sync-yapi-merge" class="hidden" for="sync-yapi-merge">合并模式</label>
+              <select id="sync-yapi-merge" class="rb-select-sm hidden">
+                <option value="mergin">智能合并 (mergin)</option>
+                <option value="normal">普通模式 (normal)</option>
+                <option value="good">完全覆盖 (good)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="rb-form-section">
+            <div class="rb-form-label">同步选项</div>
+            <label class="rb-check-opt">
+              <input type="checkbox" id="sync-filter-http" checked />
+              <span>过滤掉非 HTTP 接口</span>
+            </label>
+            <label class="rb-check-opt">
+              <input type="checkbox" id="sync-prefix-only" />
+              <span>拼接环境路径前缀（不含域名，如 context-path）</span>
+            </label>
+          </div>
+
+          <div id="sync-result-box" class="rb-dialog-status hidden"></div>
+          <div id="sync-settings-row" class="hidden">
+            <button id="btn-sync-open-settings" class="rb-btn-sm">打开设置授权域名</button>
+          </div>
+        </div>
+        <div class="rb-modal-foot rb-modal-actions">
+          <div class="rb-spacer"></div>
+          <button id="btn-cancel-sync" class="rb-btn-sm">取消</button>
+          <button id="btn-confirm-sync" class="rb-send-btn">开始同步</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="rb-toast" class="rb-toast hidden"></div>
   </div>
+  <script src="./js/core.js"></script>
+  <script src="./js/tree.js"></script>
+  <script src="./js/settings.js"></script>
+  <script src="./js/export-sync.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

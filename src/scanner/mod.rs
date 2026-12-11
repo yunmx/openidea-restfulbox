@@ -1,104 +1,17 @@
+mod config;
+mod dto;
+
 use crate::model::{ApiEndpoint, KeyValueItem, ProjectScanResult};
-use std::collections::{BTreeSet, HashMap};
-
-#[derive(Clone, Debug)]
-struct ModuleInfo {
-    name: String,
-    dir_prefix: String,
-    base_url: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct DtoField {
-    name: String,
-    type_name: String,
-    comment: String,
-}
-
-#[derive(Clone, Debug, Default)]
-struct ImportContext {
-    package: String,
-    explicit: HashMap<String, String>,
-    wildcards: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-struct DtoClass {
-    imports: ImportContext,
-    super_name: Option<String>,
-    fields: Vec<DtoField>,
-}
-
-#[derive(Default)]
-struct DtoIndex {
-    by_fqn: HashMap<String, DtoClass>,
-}
-
-impl DtoIndex {
-    fn insert(&mut self, fqn: String, dto: DtoClass) {
-        self.by_fqn.insert(fqn, dto);
-    }
-
-    fn resolve(&self, raw_type: &str, ctx: &ImportContext) -> Option<&DtoClass> {
-        let base = raw_type
-            .split('<')
-            .next()
-            .unwrap_or(raw_type)
-            .trim()
-            .trim_end_matches('?');
-        if base.is_empty() {
-            return None;
-        }
-        if base.contains('.') {
-            if let Some(dto) = self.by_fqn.get(base) {
-                return Some(dto);
-            }
-            if let Some((first, rest)) = base.split_once('.')
-                && let Some(mapped) = ctx.explicit.get(first)
-            {
-                let fqn = format!("{mapped}.{rest}");
-                if let Some(dto) = self.by_fqn.get(&fqn) {
-                    return Some(dto);
-                }
-            }
-            if !ctx.package.is_empty() {
-                let fqn = format!("{}.{base}", ctx.package);
-                if let Some(dto) = self.by_fqn.get(&fqn) {
-                    return Some(dto);
-                }
-            }
-            return None;
-        }
-
-        // 1. Explicit import wins; if imported from an external package not in `by_fqn`, do not borrow another DTO.
-        if let Some(fqn) = ctx.explicit.get(base) {
-            return self.by_fqn.get(fqn);
-        }
-
-        // 2. Same-package lookup.
-        let same_pkg = if ctx.package.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{}.{base}", ctx.package)
-        };
-        if let Some(dto) = self.by_fqn.get(&same_pkg) {
-            return Some(dto);
-        }
-
-        // 3. Wildcard imports (`import pkg.*;`): resolve only when unambiguous across imported packages.
-        let mut matched: Option<&DtoClass> = None;
-        for pkg in &ctx.wildcards {
-            let candidate = format!("{pkg}.{base}");
-            if let Some(dto) = self.by_fqn.get(&candidate) {
-                if matched.is_some() {
-                    return None;
-                }
-                matched = Some(dto);
-            }
-        }
-        matched
-    }
-}
+use config::{
+    discover_config_urls, discover_modules, fallback_module_name, find_best_url,
+    has_web_bootstrap_marker, is_ignored_path, is_source_file, make_rel_path, match_module,
+};
+use dto::{
+    DtoIndex, ImportContext, build_sample_json, collect_all_fields, collect_dtos,
+    extract_import_context, is_simple_scalar, is_simple_scalar_or_query_dto,
+    parse_param_type_and_name, sample_scalar_str,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn scan_files(
     project_root: &str,
@@ -113,10 +26,26 @@ pub fn scan_files(
         if let Some(url) = find_best_url(&m.dir_prefix, &config_urls) {
             m.base_url = Some(url);
         }
+        m.has_web_config = config_urls.iter().any(|(cfg_prefix, _)| cfg_prefix == &m.dir_prefix);
     }
     let root_base_url = find_best_url("", &config_urls).unwrap_or_else(|| default_base_url.to_owned());
 
-    // Index DTO / VO / Request / Entity classes keyed by qualified name with package/import context.
+    for (abs_path, content) in files {
+        if !is_source_file(abs_path) || is_ignored_path(abs_path, project_root, exclude_tests) {
+            continue;
+        }
+        if has_web_bootstrap_marker(content) {
+            let rel_path = make_rel_path(abs_path, project_root);
+            if let Some(matched) = match_module(&rel_path, &modules, project_name)
+                && let Some(m) = modules
+                    .iter_mut()
+                    .find(|item| item.name == matched.name && item.dir_prefix == matched.dir_prefix)
+            {
+                m.has_web_entry = true;
+            }
+        }
+    }
+
     let mut dto_index = DtoIndex::default();
     for (abs_path, content) in files {
         if !is_source_file(abs_path) || is_ignored_path(abs_path, project_root, exclude_tests) {
@@ -160,474 +89,51 @@ pub fn scan_files(
     });
 
     let module_set: BTreeSet<String> = endpoints.iter().map(|e| e.module.clone()).collect();
+    let mut http_ctrl_modules: BTreeSet<String> = BTreeSet::new();
+    let mut detected_urls: BTreeMap<String, String> = BTreeMap::new();
+    for ep in &endpoints {
+        if ep.framework != "OpenFeign" {
+            http_ctrl_modules.insert(ep.module.clone());
+        }
+        detected_urls
+            .entry(ep.module.clone())
+            .or_insert_with(|| ep.base_url.clone());
+    }
+
+    let mut web_module_set: BTreeSet<String> = BTreeSet::new();
+    for m in &modules {
+        let is_web = m.is_web_manifest
+            || m.has_web_entry
+            || (m.has_web_config && http_ctrl_modules.contains(&m.name));
+        if is_web && (module_set.contains(&m.name) || m.has_web_entry || m.is_web_manifest) {
+            web_module_set.insert(m.name.clone());
+            if let Some(url) = &m.base_url {
+                detected_urls.insert(m.name.clone(), url.clone());
+            }
+        }
+    }
+    if web_module_set.is_empty() {
+        web_module_set.extend(http_ctrl_modules);
+    }
+
+    let module_base_urls: BTreeMap<String, String> = web_module_set
+        .iter()
+        .filter_map(|m| detected_urls.get(m).map(|u| (m.clone(), u.clone())))
+        .collect();
+
     ProjectScanResult {
         project_root: project_root.to_owned(),
         project_name: project_name.to_owned(),
         default_base_url: root_base_url,
         endpoints,
         modules: module_set.into_iter().collect(),
+        web_modules: web_module_set.into_iter().collect(),
+        module_base_urls,
         elapsed_ms: 0,
     }
 }
 
-fn is_source_file(path: &str) -> bool {
-    path.ends_with(".java") || path.ends_with(".kt")
-}
-
-fn is_ignored_path(abs_path: &str, root: &str, exclude_tests: bool) -> bool {
-    let rel = make_rel_path(abs_path, root);
-    let norm = rel.replace('\\', "/");
-    if norm.contains("/target/")
-        || norm.starts_with("target/")
-        || norm.contains("/build/")
-        || norm.starts_with("build/")
-        || norm.contains("/node_modules/")
-        || norm.starts_with("node_modules/")
-        || norm.contains("/.git/")
-    {
-        return true;
-    }
-    if exclude_tests
-        && (norm.contains("/src/test/")
-            || norm.starts_with("src/test/")
-            || norm.starts_with("tests/")
-            || norm.contains("/tests/"))
-    {
-        return true;
-    }
-    false
-}
-
-fn make_rel_path(abs_path: &str, root: &str) -> String {
-    let clean_root = root.trim_end_matches(['/', '\\']);
-    if let Some(rest) = abs_path.strip_prefix(clean_root) {
-        rest.trim_start_matches(['/', '\\']).to_owned()
-    } else {
-        abs_path.to_owned()
-    }
-}
-
-fn discover_modules(root: &str, project_name: &str, files: &[(String, String)]) -> Vec<ModuleInfo> {
-    let mut modules = Vec::new();
-    for (abs_path, content) in files {
-        let rel = make_rel_path(abs_path, root).replace('\\', "/");
-        if rel == "pom.xml" || rel.ends_with("/pom.xml") {
-            let dir_prefix = rel
-                .strip_suffix("pom.xml")
-                .unwrap_or("")
-                .trim_end_matches('/')
-                .to_owned();
-            let name = extract_pom_artifact_id(content).unwrap_or_else(|| {
-                dir_prefix
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(project_name)
-                    .to_owned()
-            });
-            modules.push(ModuleInfo { name, dir_prefix, base_url: None });
-        } else if rel == "settings.gradle" || rel == "settings.gradle.kts" {
-            for inc in extract_gradle_includes(content) {
-                let dir_prefix = inc.trim_start_matches(':').replace(':', "/");
-                let name = dir_prefix
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&dir_prefix)
-                    .to_owned();
-                modules.push(ModuleInfo { name, dir_prefix, base_url: None });
-            }
-        }
-    }
-    // Longest dir_prefix first so child modules match before root pom.xml.
-    modules.sort_by(|a, b| b.dir_prefix.len().cmp(&a.dir_prefix.len()));
-    modules
-}
-
-fn match_module(rel_path: &str, modules: &[ModuleInfo], _project_name: &str) -> Option<ModuleInfo> {
-    let norm = rel_path.replace('\\', "/");
-    for m in modules {
-        if m.dir_prefix.is_empty() {
-            return Some(m.clone());
-        }
-        if norm == m.dir_prefix || norm.starts_with(&format!("{}/", m.dir_prefix)) {
-            return Some(m.clone());
-        }
-    }
-    None
-}
-
-fn fallback_module_name(rel_path: &str, project_name: &str) -> String {
-    let norm = rel_path.replace('\\', "/");
-    if let Some(pos) = norm.find("/src/") {
-        let prefix = &norm[..pos];
-        if let Some(last) = prefix.rsplit('/').next()
-            && !last.is_empty()
-        {
-            return last.to_owned();
-        }
-    }
-    project_name.to_owned()
-}
-
-fn extract_pom_artifact_id(pom: &str) -> Option<String> {
-    // Skip <parent>...</parent> block to read the module's own <artifactId>.
-    let stripped = if let (Some(s), Some(e)) = (pom.find("<parent>"), pom.find("</parent>"))
-        && e > s
-    {
-        format!("{}{}", &pom[..s], &pom[e + "</parent>".len()..])
-    } else {
-        pom.to_owned()
-    };
-    let start = stripped.find("<artifactId>")? + "<artifactId>".len();
-    let end = stripped[start..].find("</artifactId>")? + start;
-    let id = stripped[start..end].trim();
-    if id.is_empty() { None } else { Some(id.to_owned()) }
-}
-
-fn extract_gradle_includes(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("include") {
-            let mut rest = t;
-            while let Some(q1) = rest.find(['\'', '"']) {
-                let quote = rest.as_bytes()[q1] as char;
-                let after = &rest[q1 + 1..];
-                if let Some(q2) = after.find(quote) {
-                    out.push(after[..q2].to_owned());
-                    rest = &after[q2 + 1..];
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
-fn discover_config_urls(root: &str, files: &[(String, String)]) -> Vec<(String, String)> {
-    let mut result = Vec::new();
-    for (abs_path, content) in files {
-        let rel = make_rel_path(abs_path, root).replace('\\', "/");
-        let file_name = rel.rsplit('/').next().unwrap_or("");
-        let is_app_cfg = (file_name.starts_with("application") || file_name.starts_with("bootstrap"))
-            && (file_name.ends_with(".yml")
-                || file_name.ends_with(".yaml")
-                || file_name.ends_with(".properties"));
-        if !is_app_cfg || is_ignored_path(abs_path, root, true) {
-            continue;
-        }
-        let prefix = rel
-            .split("/src/")
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('/')
-            .to_owned();
-        let (port, ctx_path) = if file_name.ends_with(".properties") {
-            parse_properties_server(content)
-        } else {
-            parse_yaml_server(content)
-        };
-        if port.is_some() || ctx_path.is_some() {
-            let p = port.unwrap_or(8080);
-            let cp = ctx_path
-                .map(|c| {
-                    let c = c.trim().trim_matches(['"', '\'']).to_owned();
-                    if c == "/" { String::new() } else if c.starts_with('/') { c } else { format!("/{c}") }
-                })
-                .unwrap_or_default();
-            result.push((prefix, format!("http://localhost:{p}{cp}")));
-        }
-    }
-    result.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    result
-}
-
-fn find_best_url(dir_prefix: &str, configs: &[(String, String)]) -> Option<String> {
-    for (cfg_prefix, url) in configs {
-        if cfg_prefix == dir_prefix || (!cfg_prefix.is_empty() && dir_prefix.starts_with(cfg_prefix)) {
-            return Some(url.clone());
-        }
-    }
-    configs.iter().find(|(p, _)| p.is_empty()).map(|(_, u)| u.clone())
-}
-
-fn parse_properties_server(content: &str) -> (Option<u16>, Option<String>) {
-    let mut port = None;
-    let mut ctx = None;
-    for line in content.lines() {
-        let t = line.trim();
-        if t.starts_with('#') || t.starts_with('!') {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            if key == "server.port" {
-                port = val.parse().ok();
-            } else if key == "server.servlet.context-path" || key == "server.context-path" {
-                ctx = Some(val.to_owned());
-            }
-        }
-    }
-    (port, ctx)
-}
-
-fn parse_yaml_server(content: &str) -> (Option<u16>, Option<String>) {
-    let mut port = None;
-    let mut ctx = None;
-    let mut in_server = false;
-    let mut server_indent = 0usize;
-    let mut in_servlet = false;
-    let mut servlet_indent = 0usize;
-
-    for raw in content.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let indent = raw.len() - raw.trim_start().len();
-        if indent <= server_indent && trimmed != "server:" {
-            if !trimmed.starts_with("server:") {
-                in_server = false;
-                in_servlet = false;
-            }
-        }
-        if trimmed.starts_with("server:") {
-            in_server = true;
-            server_indent = indent;
-            in_servlet = false;
-            continue;
-        }
-        if in_server {
-            if indent <= servlet_indent && !trimmed.starts_with("servlet:") {
-                in_servlet = false;
-            }
-            if trimmed.starts_with("servlet:") {
-                in_servlet = true;
-                servlet_indent = indent;
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("port:")
-                && !in_servlet
-            {
-                let val = rest.split('#').next().unwrap_or("").trim().trim_matches(['"', '\'']);
-                if let Ok(p) = val.parse::<u16>() {
-                    port = Some(p);
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("context-path:")
-                && (in_servlet || indent > server_indent)
-            {
-                let val = rest.split('#').next().unwrap_or("").trim().trim_matches(['"', '\'']);
-                if !val.is_empty() {
-                    ctx = Some(val.to_owned());
-                }
-            }
-        }
-    }
-    (port, ctx)
-}
-
-fn extract_import_context(lines: &[&str]) -> ImportContext {
-    let mut ctx = ImportContext::default();
-    for raw in lines {
-        let t = raw.trim();
-        if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("package ") {
-            let pkg = rest
-                .split("//")
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches(';')
-                .trim();
-            if !pkg.is_empty() {
-                ctx.package = pkg.to_owned();
-            }
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("import ") {
-            let imp = rest
-                .split("//")
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches(';')
-                .trim();
-            if imp.starts_with("static ") {
-                continue;
-            }
-            if let Some(pkg) = imp.strip_suffix(".*") {
-                if !pkg.is_empty() {
-                    ctx.wildcards.push(pkg.to_owned());
-                }
-            } else if let Some((target, alias)) = imp.split_once(" as ") {
-                let target = target.trim();
-                let alias = alias.trim();
-                if !target.is_empty() && !alias.is_empty() {
-                    ctx.explicit.insert(alias.to_owned(), target.to_owned());
-                }
-            } else if let Some(simple) = imp.rsplit('.').next()
-                && !simple.is_empty()
-            {
-                ctx.explicit.insert(simple.to_owned(), imp.to_owned());
-            }
-            continue;
-        }
-        if is_class_or_interface_decl(t) {
-            break;
-        }
-    }
-    ctx
-}
-
-fn qualify_name(pkg: &str, name: &str) -> String {
-    if pkg.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{pkg}.{name}")
-    }
-}
-
-fn collect_dtos(content: &str, out: &mut DtoIndex) {
-    let lines: Vec<&str> = content.lines().collect();
-    let imports = extract_import_context(&lines);
-    let mut i = 0;
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if let Some((name, super_name, is_record)) = parse_type_header(trimmed) {
-            let fqn = qualify_name(&imports.package, &name);
-            if is_record {
-                // Java record Foo(String a, Long b)
-                let mut sig = trimmed.to_owned();
-                let mut j = i;
-                while !sig.contains(')') && j + 1 < lines.len() {
-                    j += 1;
-                    sig.push(' ');
-                    sig.push_str(lines[j].trim());
-                }
-                let mut fields = Vec::new();
-                if let (Some(p1), Some(p2)) = (sig.find('('), sig.rfind(')'))
-                    && p2 > p1
-                {
-                    for param in split_top_level(&sig[p1 + 1..p2], ',') {
-                        if let Some((ty, nm)) = parse_param_type_and_name(&param) {
-                            fields.push(DtoField {
-                                name: nm,
-                                type_name: ty,
-                                comment: String::new(),
-                            });
-                        }
-                    }
-                }
-                out.insert(fqn, DtoClass { imports: imports.clone(), super_name, fields });
-                i = j + 1;
-                continue;
-            }
-
-            // Collect body fields at brace depth 1 until matching '}'
-            let mut fields = Vec::new();
-            let mut depth = brace_delta(trimmed);
-            let mut j = i + 1;
-            let mut pending_comment = String::new();
-            while j < lines.len() && depth > 0 {
-                let lt = lines[j].trim();
-                if depth == 1 {
-                    if lt.starts_with("/**") || lt.starts_with('*') || lt.starts_with("//") {
-                        let c = clean_comment_fragment(lt);
-                        if !c.is_empty() && pending_comment.is_empty() {
-                            pending_comment = c;
-                        }
-                    } else if let Some(api_prop) = extract_annotation_str(lt, &["ApiModelProperty", "Schema"]) {
-                        if !api_prop.is_empty() {
-                            pending_comment = api_prop;
-                        }
-                    } else if let Some((ty, nm)) = parse_java_or_kt_field(lt) {
-                        fields.push(DtoField {
-                            name: nm,
-                            type_name: ty,
-                            comment: std::mem::take(&mut pending_comment),
-                        });
-                    } else if !lt.starts_with('@') && !lt.is_empty() {
-                        pending_comment.clear();
-                    }
-                }
-                depth += brace_delta(lt);
-                j += 1;
-            }
-            if !fields.is_empty() || super_name.is_some() {
-                out.insert(fqn, DtoClass { imports: imports.clone(), super_name, fields });
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-}
-
-fn parse_type_header(line: &str) -> Option<(String, Option<String>, bool)> {
-    if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
-        return None;
-    }
-    let is_record = line.contains("record ");
-    let kw = if is_record {
-        "record "
-    } else if line.contains("class ") {
-        "class "
-    } else {
-        return None;
-    };
-    let pos = line.find(kw)?;
-    let rest = line[pos + kw.len()..].trim();
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-        .collect();
-    if name.is_empty() {
-        return None;
-    }
-    let super_name = if let Some(ext) = rest.find(" extends ") {
-        let after = rest[ext + " extends ".len()..].trim();
-        let sn: String = after
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-            .collect();
-        if sn.is_empty() { None } else { Some(sn) }
-    } else {
-        None
-    };
-    Some((name, super_name, is_record))
-}
-
-fn parse_java_or_kt_field(line: &str) -> Option<(String, String)> {
-    let t = line.trim();
-    if t.starts_with('@')
-        || t.contains('(')
-        || t.contains("static ")
-        || t.starts_with("package ")
-        || t.starts_with("import ")
-        || t.starts_with("return ")
-        || t.starts_with('{')
-        || t.starts_with('}')
-    {
-        return None;
-    }
-    // Kotlin val/var name: Type
-    if let Some(rest) = t.strip_prefix("val ").or_else(|| t.strip_prefix("var ")) {
-        let clean = rest.split('=').next()?.trim().trim_end_matches([',', ';']);
-        let (nm, ty) = clean.split_once(':')?;
-        return Some((ty.trim().trim_end_matches('?').to_owned(), nm.trim().to_owned()));
-    }
-    if !t.ends_with(';') {
-        return None;
-    }
-    let no_semi = t.trim_end_matches(';').split('=').next()?.trim();
-    parse_param_type_and_name(no_semi)
-}
-
-fn brace_delta(line: &str) -> i32 {
+pub(super) fn brace_delta(line: &str) -> i32 {
     let mut delta = 0i32;
     let mut in_str = false;
     let mut prev = '\0';
@@ -684,7 +190,6 @@ fn parse_source_endpoints(
     let mut in_block_comment = false;
     let mut block_comment_lines: Vec<String> = Vec::new();
 
-    // Active class context (supports primary top-level controller class).
     let mut class_name = file_stem_name(rel_path);
     let mut class_summary = String::new();
     let mut class_prefixes: Vec<String> = vec![String::new()];
@@ -698,7 +203,6 @@ fn parse_source_endpoints(
         let raw = lines[i];
         let trimmed = raw.trim();
 
-        // Handle block comments / Javadoc
         if in_block_comment {
             if let Some(end_idx) = trimmed.find("*/") {
                 let part = clean_comment_fragment(&trimmed[..end_idx]);
@@ -753,7 +257,6 @@ fn parse_source_endpoints(
             continue;
         }
 
-        // Collect annotations (may span multiple lines if parentheses remain open)
         if trimmed.starts_with('@') {
             let (ann_list, next_i) = read_annotations_from(&lines, i);
             pending_annotations.extend(ann_list);
@@ -761,7 +264,6 @@ fn parse_source_endpoints(
             continue;
         }
 
-        // Detect top-level class / interface declaration (ignore inner classes)
         if class_depth.is_none() && is_class_or_interface_decl(trimmed) {
             if let Some(cname) = extract_declared_type_name(trimmed) {
                 class_name = cname;
@@ -780,7 +282,6 @@ fn parse_source_endpoints(
             continue;
         }
 
-        // Inside class body (depth == class_depth): check for mapped endpoint methods
         if let Some(cd) = class_depth
             && brace_depth == cd
             && !pending_annotations.is_empty()
@@ -831,7 +332,6 @@ fn parse_source_endpoints(
             }
         }
 
-        // Non-endpoint statement: reset pending annotations/comments when encountering code lines
         if !trimmed.starts_with("package ") && !trimmed.starts_with("import ") {
             pending_annotations.clear();
             pending_comments.clear();
@@ -881,7 +381,7 @@ fn extract_quoted_literal(s: &str) -> Option<String> {
     }
 }
 
-fn clean_comment_fragment(s: &str) -> String {
+pub(super) fn clean_comment_fragment(s: &str) -> String {
     let t = s
         .trim()
         .trim_start_matches("/**")
@@ -893,11 +393,39 @@ fn clean_comment_fragment(s: &str) -> String {
     if t.is_empty() || t.starts_with('@') || t.chars().all(|c| c == '-' || c == '=' || c == '*') {
         return String::new();
     }
-    // Skip author/date tags like "zhaozhx 26/11/18" or HTML-only tags
     if t.starts_with('<') && t.ends_with('>') {
         return String::new();
     }
     t.to_owned()
+}
+
+/// Skips from an opening `(` at `start` to the byte index right after its matching `)`.
+fn skip_paren_group(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if esc {
+            esc = false;
+        } else if b == b'\\' && in_str {
+            esc = true;
+        } else if b == b'"' {
+            in_str = !in_str;
+        } else if !in_str {
+            if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    i
 }
 
 fn read_annotations_from(lines: &[&str], start: usize) -> (Vec<AnnotationInfo>, usize) {
@@ -952,32 +480,11 @@ fn read_annotations_from(lines: &[&str], start: usize) -> (Vec<AnnotationInfo>, 
             }
             let mut args = String::new();
             if pos < bytes.len() && bytes[pos] == b'(' {
-                let args_start = pos + 1;
-                let mut d = 0i32;
-                let mut in_str = false;
-                let mut escaped = false;
-                while pos < bytes.len() {
-                    let b = bytes[pos];
-                    if escaped {
-                        escaped = false;
-                    } else if b == b'\\' && in_str {
-                        escaped = true;
-                    } else if b == b'"' {
-                        in_str = !in_str;
-                    } else if !in_str {
-                        if b == b'(' {
-                            d += 1;
-                        } else if b == b')' {
-                            d -= 1;
-                            if d == 0 {
-                                args = buf[args_start..pos].trim().to_owned();
-                                pos += 1;
-                                break;
-                            }
-                        }
-                    }
-                    pos += 1;
+                let end = skip_paren_group(bytes, pos);
+                if end > pos + 1 && bytes[end - 1] == b')' {
+                    args = buf[pos + 1..end - 1].trim().to_owned();
                 }
+                pos = end;
             }
             if !short_name.is_empty() {
                 result.push(AnnotationInfo { name: short_name, args });
@@ -990,7 +497,7 @@ fn read_annotations_from(lines: &[&str], start: usize) -> (Vec<AnnotationInfo>, 
     (result, i)
 }
 
-fn is_class_or_interface_decl(line: &str) -> bool {
+pub(super) fn is_class_or_interface_decl(line: &str) -> bool {
     let t = line.trim();
     if t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
         return false;
@@ -1032,7 +539,18 @@ fn resolve_summary(anns: &[AnnotationInfo], comments: &[String], is_class: bool)
         {
             return s;
         }
-        if is_class && (ann.name == "Tag" || ann.name == "Api") {
+        if is_class && (ann.name == "Tag" || ann.name == "Tags" || ann.name == "Api") {
+            if ann.name == "Tags"
+                && let Some(tag_pos) = ann.args.find("@Tag")
+            {
+                let after = &ann.args[tag_pos + 4..];
+                if let (Some(l), Some(r)) = (after.find('('), after.rfind(')'))
+                    && r > l
+                    && let Some(s) = extract_named_or_default_string(&after[l + 1..r], &["name", "description"])
+                {
+                    return s;
+                }
+            }
             let keys: &[&str] = if ann.name == "Tag" {
                 &["name", "description"]
             } else {
@@ -1056,24 +574,19 @@ fn resolve_class_annotations(
 
     for ann in anns {
         match ann.name.as_str() {
-            "RestController" | "Controller" | "RestControllerAdvice" => {
-                is_container = true;
-            }
+            "RestController" | "Controller" | "RestControllerAdvice" => is_container = true,
             "FeignClient" => {
                 is_container = true;
                 fw = "OpenFeign".to_owned();
-                let paths = extract_paths_from_args(&ann.args, &["path"], constants);
-                prefixes.extend(paths);
+                prefixes.extend(extract_paths_from_args(&ann.args, &["path"], constants));
             }
             "RequestMapping" => {
-                let paths = extract_paths_from_args(&ann.args, &["value", "path"], constants);
-                prefixes.extend(paths);
+                prefixes.extend(extract_paths_from_args(&ann.args, &["value", "path"], constants));
             }
             "Path" => {
                 is_container = true;
                 fw = "JAX-RS".to_owned();
-                let paths = extract_paths_from_args(&ann.args, &["value"], constants);
-                prefixes.extend(paths);
+                prefixes.extend(extract_paths_from_args(&ann.args, &["value"], constants));
             }
             _ => {}
         }
@@ -1111,37 +624,25 @@ fn resolve_method_annotations(
     constants: &HashMap<String, String>,
     class_fw: &str,
 ) -> Vec<(String, String, String)> {
+    const SHORTHAND_MAPPINGS: &[(&str, &str)] = &[
+        ("GetMapping", "GET"),
+        ("PostMapping", "POST"),
+        ("PutMapping", "PUT"),
+        ("DeleteMapping", "DELETE"),
+        ("PatchMapping", "PATCH"),
+    ];
     let mut results = Vec::new();
     let mut jaxrs_methods = Vec::new();
     let mut jaxrs_paths = Vec::new();
 
     for ann in anns {
+        if let Some((_, http_method)) = SHORTHAND_MAPPINGS.iter().find(|(k, _)| *k == ann.name) {
+            for p in extract_paths_or_empty(&ann.args, constants) {
+                results.push(((*http_method).into(), p, class_fw.to_owned()));
+            }
+            continue;
+        }
         match ann.name.as_str() {
-            "GetMapping" => {
-                for p in extract_paths_or_empty(&ann.args, constants) {
-                    results.push(("GET".into(), p, class_fw.to_owned()));
-                }
-            }
-            "PostMapping" => {
-                for p in extract_paths_or_empty(&ann.args, constants) {
-                    results.push(("POST".into(), p, class_fw.to_owned()));
-                }
-            }
-            "PutMapping" => {
-                for p in extract_paths_or_empty(&ann.args, constants) {
-                    results.push(("PUT".into(), p, class_fw.to_owned()));
-                }
-            }
-            "DeleteMapping" => {
-                for p in extract_paths_or_empty(&ann.args, constants) {
-                    results.push(("DELETE".into(), p, class_fw.to_owned()));
-                }
-            }
-            "PatchMapping" => {
-                for p in extract_paths_or_empty(&ann.args, constants) {
-                    results.push(("PATCH".into(), p, class_fw.to_owned()));
-                }
-            }
             "RequestMapping" => {
                 let methods = extract_request_methods(&ann.args);
                 let paths = extract_paths_or_empty(&ann.args, constants);
@@ -1154,9 +655,7 @@ fn resolve_method_annotations(
             "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => {
                 jaxrs_methods.push(ann.name.clone());
             }
-            "Path" => {
-                jaxrs_paths.extend(extract_paths_or_empty(&ann.args, constants));
-            }
+            "Path" => jaxrs_paths.extend(extract_paths_or_empty(&ann.args, constants)),
             _ => {}
         }
     }
@@ -1189,15 +688,13 @@ fn extract_paths_from_args(
     if trimmed.is_empty() {
         return vec![];
     }
-    // Check named keys first (`value = ...`, `path = ...`)
     for part in split_top_level(trimmed, ',') {
         let p = part.trim();
         if let Some((k, v)) = p.split_once('=') {
             if keys.contains(&k.trim()) {
                 return parse_string_or_array_expr(v.trim(), constants);
             }
-        } else if !p.contains('=') {
-            // Positional argument e.g. @GetMapping("/users") or @GetMapping({"/a", "/b"})
+        } else {
             return parse_string_or_array_expr(p, constants);
         }
     }
@@ -1231,7 +728,6 @@ fn eval_string_expr(expr: &str, constants: &HashMap<String, String>) -> Option<S
             out.push_str(val);
             matched = true;
         } else if !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
-            // Unresolved constant reference
             out.push_str(&format!("${{{p}}}"));
             matched = true;
         }
@@ -1350,23 +846,11 @@ fn extract_method_params(
     let Some(p1) = sig.find('(') else {
         return (path_params, query_params, headers, body_json, content_type);
     };
-    // Find matching closing paren for parameter list
-    let mut depth = 0i32;
-    let mut p2 = None;
-    for (idx, ch) in sig[p1..].char_indices() {
-        if ch == '(' {
-            depth += 1;
-        } else if ch == ')' {
-            depth -= 1;
-            if depth == 0 {
-                p2 = Some(p1 + idx);
-                break;
-            }
-        }
-    }
-    let Some(p2) = p2 else {
+    let end = skip_paren_group(sig.as_bytes(), p1);
+    if end <= p1 + 1 || sig.as_bytes()[end - 1] != b')' {
         return (path_params, query_params, headers, body_json, content_type);
-    };
+    }
+    let p2 = end - 1;
 
     for raw_param in split_top_level(&sig[p1 + 1..p2], ',') {
         let param = raw_param.trim();
@@ -1378,7 +862,6 @@ fn extract_method_params(
             continue;
         };
 
-        // Skip framework-injected non-input parameters
         if matches!(
             ty.as_str(),
             "HttpServletRequest"
@@ -1459,30 +942,7 @@ fn strip_param_annotations(param: &str) -> String {
                 i += 1;
             }
             if i < bytes.len() && bytes[i] == b'(' {
-                let mut d = 0i32;
-                let mut in_str = false;
-                let mut esc = false;
-                while i < bytes.len() {
-                    let b = bytes[i];
-                    if esc {
-                        esc = false;
-                    } else if b == b'\\' && in_str {
-                        esc = true;
-                    } else if b == b'"' {
-                        in_str = !in_str;
-                    } else if !in_str {
-                        if b == b'(' {
-                            d += 1;
-                        } else if b == b')' {
-                            d -= 1;
-                            if d == 0 {
-                                i += 1;
-                                break;
-                            }
-                        }
-                    }
-                    i += 1;
-                }
+                i = skip_paren_group(bytes, i);
             }
         } else {
             out.push(bytes[i] as char);
@@ -1492,28 +952,7 @@ fn strip_param_annotations(param: &str) -> String {
     out.trim().to_owned()
 }
 
-fn parse_param_type_and_name(decl: &str) -> Option<(String, String)> {
-    let t = decl.trim().trim_start_matches("final ").trim_start_matches("private ").trim_start_matches("protected ").trim_start_matches("public ");
-    // Handle Kotlin `name: Type`
-    if let Some((nm, ty)) = t.split_once(':') {
-        let nm_clean = nm.split_whitespace().last()?.trim();
-        let ty_clean = ty.split('=').next()?.trim().trim_end_matches('?');
-        if !nm_clean.is_empty() && !ty_clean.is_empty() {
-            return Some((ty_clean.to_owned(), nm_clean.to_owned()));
-        }
-    }
-    // Java `Type name` (type might have generics `List<Long> ids`)
-    let last_space = t.rfind(|c: char| c.is_whitespace())?;
-    let ty = t[..last_space].trim();
-    let nm = t[last_space..].trim();
-    if ty.is_empty() || nm.is_empty() {
-        None
-    } else {
-        Some((ty.to_owned(), nm.to_owned()))
-    }
-}
-
-fn extract_annotation_str(text: &str, names: &[&str]) -> Option<String> {
+pub(super) fn extract_annotation_str(text: &str, names: &[&str]) -> Option<String> {
     for name in names {
         let needle = format!("@{name}(");
         if let Some(pos) = text.find(&needle) {
@@ -1532,136 +971,12 @@ fn extract_annotation_str(text: &str, names: &[&str]) -> Option<String> {
 }
 
 fn extract_named_attr_in_param(param: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}");
-    let pos = param.find(&needle)?;
-    let rest = param[pos + needle.len()..].trim_start();
+    let pos = param.find(key)?;
+    let rest = param[pos + key.len()..].trim_start();
     let after_eq = rest.strip_prefix('=')?.trim_start();
     if after_eq.starts_with('"') {
         let end = after_eq[1..].find('"')?;
         Some(after_eq[1..1 + end].to_owned())
-    } else {
-        None
-    }
-}
-
-fn simple_type_name(ty: &str) -> &str {
-    ty.split('<')
-        .next()
-        .unwrap_or(ty)
-        .rsplit('.')
-        .next()
-        .unwrap_or(ty)
-        .trim()
-}
-
-fn is_simple_scalar(ty: &str) -> bool {
-    matches!(
-        simple_type_name(ty),
-        "String"
-            | "int"
-            | "Integer"
-            | "long"
-            | "Long"
-            | "double"
-            | "Double"
-            | "float"
-            | "Float"
-            | "boolean"
-            | "Boolean"
-            | "BigDecimal"
-            | "LocalDate"
-            | "LocalDateTime"
-            | "Date"
-            | "Int"
-    )
-}
-
-fn is_simple_scalar_or_query_dto(ty: &str) -> bool {
-    is_simple_scalar(ty)
-        || ty.contains("Query")
-        || ty.contains("Param")
-        || ty.contains("DTO")
-        || ty.contains("Dto")
-        || ty.contains("Page")
-}
-
-fn sample_scalar_str(ty: &str) -> String {
-    match simple_type_name(ty) {
-        "int" | "Integer" | "long" | "Long" | "Int" | "short" | "Short" => "1".into(),
-        "double" | "Double" | "float" | "Float" | "BigDecimal" => "0.0".into(),
-        "boolean" | "Boolean" => "true".into(),
-        "LocalDate" => "2026-01-01".into(),
-        "LocalDateTime" | "Date" => "2026-01-01 00:00:00".into(),
-        _ => "".into(),
-    }
-}
-
-fn collect_all_fields<'a>(
-    dto: &'a DtoClass,
-    dto_index: &'a DtoIndex,
-    depth: usize,
-) -> Vec<(&'a DtoField, &'a ImportContext)> {
-    let mut fields = Vec::new();
-    if depth < 3
-        && let Some(sup) = &dto.super_name
-        && let Some(parent) = dto_index.resolve(sup, &dto.imports)
-    {
-        fields.extend(collect_all_fields(parent, dto_index, depth + 1));
-    }
-    for f in &dto.fields {
-        fields.push((f, &dto.imports));
-    }
-    fields
-}
-
-fn build_sample_json(
-    ty: &str,
-    dto_index: &DtoIndex,
-    ctx: &ImportContext,
-    depth: usize,
-) -> serde_json::Value {
-    let trimmed = ty.trim();
-    if let Some(inner) = extract_generic_arg(trimmed, &["List", "Set", "Collection", "ArrayList"]) {
-        return serde_json::Value::Array(vec![build_sample_json(inner, dto_index, ctx, depth + 1)]);
-    }
-    let base = simple_type_name(trimmed);
-    match base {
-        "String" | "CharSequence" => serde_json::Value::String("".into()),
-        "int" | "Integer" | "long" | "Long" | "Int" | "short" | "Short" => serde_json::json!(0),
-        "double" | "Double" | "float" | "Float" | "BigDecimal" => serde_json::json!(0.0),
-        "boolean" | "Boolean" => serde_json::json!(false),
-        "LocalDate" => serde_json::json!("2026-01-01"),
-        "LocalDateTime" | "Date" => serde_json::json!("2026-01-01T00:00:00"),
-        "Map" | "HashMap" | "LinkedHashMap" => serde_json::json!({}),
-        _ => {
-            if depth >= 3 {
-                return serde_json::json!({});
-            }
-            if let Some(dto) = dto_index.resolve(trimmed, ctx) {
-                let mut map = serde_json::Map::new();
-                for (f, decl_imports) in collect_all_fields(dto, dto_index, 0) {
-                    if f.name == "serialVersionUID" {
-                        continue;
-                    }
-                    map.insert(f.name.clone(), build_sample_json(&f.type_name, dto_index, decl_imports, depth + 1));
-                }
-                serde_json::Value::Object(map)
-            } else {
-                serde_json::json!({})
-            }
-        }
-    }
-}
-
-fn extract_generic_arg<'a>(ty: &'a str, wrappers: &[&str]) -> Option<&'a str> {
-    let base = simple_type_name(ty);
-    if !wrappers.contains(&base) {
-        return None;
-    }
-    let lt = ty.find('<')?;
-    let gt = ty.rfind('>')?;
-    if gt > lt + 1 {
-        Some(ty[lt + 1..gt].trim())
     } else {
         None
     }
@@ -1678,7 +993,7 @@ pub fn join_paths(prefix: &str, suffix: &str) -> String {
     }
 }
 
-fn split_top_level(text: &str, sep: char) -> Vec<String> {
+pub(super) fn split_top_level(text: &str, sep: char) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut paren = 0i32;
@@ -1816,6 +1131,41 @@ public class VehicleController {
     }
 
     #[test]
+    fn auto_detect_excludes_feign_and_common_non_web_modules() {
+        let files = vec![
+            ("/r/pom.xml".into(), "<project><packaging>pom</packaging><artifactId>ruoyi</artifactId></project>".into()),
+            ("/r/ruoyi-api/ruoyi-api-system/pom.xml".into(), "<project><artifactId>ruoyi-api-system</artifactId></project>".into()),
+            (
+                "/r/ruoyi-api/ruoyi-api-system/src/main/java/RemoteUserService.java".into(),
+                "@FeignClient(contextId = \"remoteUserService\")\npublic interface RemoteUserService {\n  @GetMapping(\"/user/info\")\n  String info();\n}\n".into(),
+            ),
+            ("/r/ruoyi-common/ruoyi-common-mongodb/pom.xml".into(), "<project><artifactId>ruoyi-common-mongodb</artifactId></project>".into()),
+            (
+                "/r/ruoyi-common/ruoyi-common-mongodb/src/main/java/MongoHelperController.java".into(),
+                "@RestController\npublic class MongoHelperController {\n  @GetMapping(\"/mongo/ping\")\n  public String ping() { return \"ok\"; }\n}\n".into(),
+            ),
+            (
+                "/r/ruoyi-modules/ruoyi-modules-system/pom.xml".into(),
+                "<project><artifactId>ruoyi-modules-system</artifactId><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>".into(),
+            ),
+            (
+                "/r/ruoyi-modules/ruoyi-modules-system/src/main/resources/application.yml".into(),
+                "server:\n  port: 9201\n".into(),
+            ),
+            (
+                "/r/ruoyi-modules/ruoyi-modules-system/src/main/java/SysUserController.java".into(),
+                "@RestController\n@RequestMapping(\"/system/user\")\npublic class SysUserController {\n  @GetMapping(\"/list\")\n  public String list() { return \"\"; }\n}\n".into(),
+            ),
+        ];
+        let res = scan_files("/r", "ruoyi", "http://localhost:8080", true, &files);
+        assert_eq!(res.modules, vec!["ruoyi-api-system", "ruoyi-common-mongodb", "ruoyi-modules-system"]);
+        assert_eq!(res.web_modules, vec!["ruoyi-modules-system"]);
+        assert_eq!(res.module_base_urls.get("ruoyi-modules-system").map(String::as_str), Some("http://localhost:9201"));
+        assert!(!res.module_base_urls.contains_key("ruoyi-api-system"));
+        assert!(!res.module_base_urls.contains_key("ruoyi-common-mongodb"));
+    }
+
+    #[test]
     fn extracts_tag_operation_and_javadoc_controller_summary() {
         let src = r#"
 package com.ruoyi.csm.controller;
@@ -1858,6 +1208,46 @@ public class PaymentMethodController extends BaseController {
         assert_eq!(res.endpoints[1].http_method, "POST");
         assert_eq!(res.endpoints[1].summary, "新增");
         assert_eq!(res.endpoints[1].path, "/paymentMethod");
+    }
+
+    #[test]
+    fn extracts_tag_and_javadoc_with_extra_class_annotations() {
+        let src = r#"
+package com.ruoyi.openapi.controller;
+
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.*;
+
+/**
+ * 外部开放接口认证
+ *
+ * @author author
+ */
+@Validated
+@Tag(name = "外部开放接口认证")
+@RestController
+@RequestMapping("/external/auth")
+@RequiredArgsConstructor
+public class ExternalAuthController {
+    /**
+     * 获取外部接口 token
+     */
+    @PostMapping("/token")
+    public String token() { return ""; }
+}
+"#;
+        let eps = parse_source_endpoints(
+            "/repo/ruoyi-modules-openapi/src/ExternalAuthController.java",
+            "ruoyi-modules-openapi/src/ExternalAuthController.java",
+            "ruoyi-modules-openapi",
+            "http://localhost:8080",
+            src,
+            &DtoIndex::default(),
+        );
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].controller_summary, "外部开放接口认证");
+        assert_eq!(eps[0].path, "/external/auth/token");
     }
 
     #[test]

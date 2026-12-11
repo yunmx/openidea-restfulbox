@@ -1,11 +1,11 @@
 id = "yunmx.restfulbox"
 name = "RestfulBox"
-version = "0.1.3"
+version = "0.1.4"
 description = "RestfulBox for OpenIDEA：右侧模块接口树与内置 HTTP 调试客户端 + 随处搜索「接口」Tab（支持 Spring MVC / OpenFeign / JAX-RS、注释提取与多环境调试）。"
 authors = ["yunmx"]
 homepage = "https://github.com/yunmx/openidea-restfulbox"
 license = "Apache-2.0"
-change-notes = "0.1.3 — 在 Controller 接口方法左侧行槽新增跳转图标，点击直接定位到右侧 RestfulBox 接口树并填充调试参数。"
+change-notes = "0.1.4 — 支持右键多格式导出（Markdown/OpenAPI/Postman/Apifox/RestfulBox）与接口同步（Apifox/YApi/自定义 OpenAPI），完善控制器注释/@Tag 分组与原地展开定位，新增 Apifox 风格请求设置弹窗（请求选项/多环境多变量与 Web 模块前置 URL/全局请求头及常用头自动补全）。"
 categories = ["frameworks", "tools"]
 engines.openidea = "^1.22"
 wasm = "dist/plugin.wasm"

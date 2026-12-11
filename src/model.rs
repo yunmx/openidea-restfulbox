@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -47,5 +48,9 @@ pub struct ProjectScanResult {
     pub default_base_url: String,
     pub endpoints: Vec<ApiEndpoint>,
     pub modules: Vec<String>,
+    #[serde(default)]
+    pub web_modules: Vec<String>,
+    #[serde(default)]
+    pub module_base_urls: BTreeMap<String, String>,
     pub elapsed_ms: u64,
 }

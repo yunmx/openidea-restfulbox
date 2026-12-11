@@ -97,7 +97,7 @@ pub fn execute_request(req: ProxyRequest, default_timeout_ms: u32) -> ProxyRespo
     }
 }
 
-fn format_fetch_error(err: &Error, url: &str) -> (String, bool) {
+pub(crate) fn format_fetch_error(err: &Error, url: &str) -> (String, bool) {
     match err {
         Error::Denied(cap) => {
             if cap.contains("net.http:") && url.starts_with("http://") {
