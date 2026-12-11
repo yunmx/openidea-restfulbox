@@ -5,6 +5,7 @@ mod search;
 
 use http_client::ProxyRequest;
 use model::{ApiEndpoint, ProjectScanResult};
+use openidea_plugin::language_features::{Document as ProviderDoc, GutterAction, LanguageFeatures};
 use openidea_plugin::search::{SearchPage, SearchProvider};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
@@ -23,6 +24,7 @@ const MAX_SCAN_FILES: u32 = 20000;
 pub struct RestfulBox {
     scans: HashMap<String, ProjectScanResult>,
     last_generations: HashMap<String, u64>,
+    pending_select_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,6 +37,7 @@ struct InitPayload {
     custom_host: String,
     scan: ProjectScanResult,
     saved_state: Option<Value>,
+    pending_select_id: Option<String>,
 }
 
 impl RestfulBox {
@@ -178,22 +181,54 @@ impl RestfulBox {
             custom_host: Self::custom_host(),
             scan,
             saved_state,
+            pending_select_id: self.pending_select_id.clone(),
         };
         let json = serde_json::to_string(&payload).map_err(|e| Error::Failed(e.to_string()))?;
         let _ = host::post_view_message(VIEW_ID, &json);
         Ok(())
     }
 
+    fn same_file(ep: &ApiEndpoint, path: &str) -> bool {
+        let norm_ep = ep.file_path.replace('\\', "/");
+        let norm_rel = ep.rel_path.replace('\\', "/");
+        let norm_in = path.replace('\\', "/");
+        norm_ep == norm_in
+            || norm_rel == norm_in
+            || norm_ep.ends_with(&format!("/{norm_in}"))
+            || norm_in.ends_with(&format!("/{norm_rel}"))
+    }
+
     fn find_endpoint_at_caret(endpoints: &[ApiEndpoint], editor_path: &str, caret_line: u32) -> Option<ApiEndpoint> {
         let mut best: Option<&ApiEndpoint> = None;
         for ep in endpoints {
-            if ep.file_path == editor_path && ep.line <= caret_line + 1 {
+            if Self::same_file(ep, editor_path) && ep.line <= caret_line + 1 {
                 if best.is_none_or(|b| ep.line >= b.line) {
                     best = Some(ep);
                 }
             }
         }
-        best.cloned().or_else(|| endpoints.iter().find(|e| e.file_path == editor_path).cloned())
+        best.cloned()
+            .or_else(|| endpoints.iter().find(|e| Self::same_file(e, editor_path)).cloned())
+    }
+
+    fn find_endpoint_from_gutter_arg(endpoints: &[ApiEndpoint], arg: &str) -> Option<ApiEndpoint> {
+        let v: Value = serde_json::from_str(arg).ok()?;
+        let path = v.get("path").and_then(Value::as_str)?;
+        let line = v.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let http_method = v.get("httpMethod").and_then(Value::as_str);
+        let ep_path = v.get("endpointPath").and_then(Value::as_str);
+
+        if let Some(exact) = endpoints.iter().find(|e| Self::same_file(e, path) && e.line == line) {
+            return Some(exact.clone());
+        }
+        if let (Some(hm), Some(ep_p)) = (http_method, ep_path)
+            && let Some(by_route) = endpoints
+                .iter()
+                .find(|e| Self::same_file(e, path) && e.http_method == hm && e.path == ep_p)
+        {
+            return Some(by_route.clone());
+        }
+        Self::find_endpoint_at_caret(endpoints, path, line)
     }
 }
 
@@ -215,7 +250,7 @@ impl Plugin for RestfulBox {
         Ok(())
     }
 
-    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+    fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "open-panel" => {
                 host::reveal_view(VIEW_ID)?;
@@ -232,13 +267,28 @@ impl Plugin for RestfulBox {
                 Ok(Some(format!("RestfulBox 已刷新：共发现 {count} 个接口")))
             }
             "open-current-method" => {
-                let editor = ctx.editor().ok_or_else(|| Error::Invalid("当前没有打开的编辑器".into()))?;
                 let proj = self.active_project(ctx).ok_or_else(|| Error::NotFound("当前没有打开的项目".into()))?;
-                let scan = self.get_or_scan(&proj, false)?;
-                let line = editor.selections()?.first().map_or(0, |r| r.start.line);
-                let ep = Self::find_endpoint_at_caret(&scan.endpoints, &editor.path(), line)
-                    .ok_or_else(|| Error::NotFound("当前光标位置未识别到接口方法".into()))?;
+                let mut scan = self.get_or_scan(&proj, false)?;
+                let mut ep = arg.and_then(|raw| Self::find_endpoint_from_gutter_arg(&scan.endpoints, raw));
+                if ep.is_none()
+                    && let Some(editor) = ctx.editor()
+                {
+                    let line = editor.selections()?.first().map_or(0, |r| r.start.line);
+                    ep = Self::find_endpoint_at_caret(&scan.endpoints, &editor.path(), line);
+                }
+                if ep.is_none() {
+                    scan = self.get_or_scan(&proj, true)?;
+                    ep = arg.and_then(|raw| Self::find_endpoint_from_gutter_arg(&scan.endpoints, raw));
+                    if ep.is_none()
+                        && let Some(editor) = ctx.editor()
+                    {
+                        let line = editor.selections()?.first().map_or(0, |r| r.start.line);
+                        ep = Self::find_endpoint_at_caret(&scan.endpoints, &editor.path(), line);
+                    }
+                }
+                let ep = ep.ok_or_else(|| Error::NotFound("当前光标位置未识别到接口方法".into()))?;
 
+                self.pending_select_id = Some(ep.id.clone());
                 host::reveal_view(VIEW_ID)?;
                 let _ = self.post_init(&proj, false);
                 let msg = json!({ "op": "selectEndpoint", "endpointId": ep.id }).to_string();
@@ -318,6 +368,7 @@ impl Views for RestfulBox {
             "ready" => {
                 if let Some(proj) = self.active_project(ctx) {
                     self.post_init(&proj, false)?;
+                    self.pending_select_id = None;
                 }
             }
             "refresh" => {
@@ -373,7 +424,48 @@ impl SearchProvider for RestfulBox {
     }
 }
 
-register_plugin!(RestfulBox, views, search);
+impl LanguageFeatures for RestfulBox {
+    fn gutter_actions(&mut self, doc: &ProviderDoc) -> Vec<GutterAction> {
+        let eps = scanner::parse_document_endpoints(&doc.path, &doc.text);
+        let mut seen_lines = Vec::new();
+        eps.into_iter()
+            .filter(|ep| {
+                if seen_lines.contains(&ep.line) {
+                    false
+                } else {
+                    seen_lines.push(ep.line);
+                    true
+                }
+            })
+            .map(|ep| {
+                let tooltip = if ep.summary.is_empty() {
+                    format!("单击跳转到 RestfulBox 接口树: [{}] {}", ep.http_method, ep.path)
+                } else {
+                    format!(
+                        "单击跳转到 RestfulBox 接口树: [{}] {} ({})",
+                        ep.http_method, ep.path, ep.summary
+                    )
+                };
+                let arg = json!({
+                    "path": doc.path,
+                    "line": ep.line,
+                    "httpMethod": ep.http_method,
+                    "endpointPath": ep.path,
+                })
+                .to_string();
+                GutterAction {
+                    line: ep.line,
+                    icon: Some("icons/gutter-send.svg".into()),
+                    tooltip,
+                    command: "open-current-method".into(),
+                    argument: Some(arg),
+                }
+            })
+            .collect()
+    }
+}
+
+register_plugin!(RestfulBox, views, search, language_features);
 
 #[cfg(test)]
 mod tests {
@@ -416,5 +508,51 @@ public class TokenController {
         assert!(page.items[0].title.contains("接收取 Token 请求，转给目标系统"));
         assert!(page.items[0].title.contains("/external/heatstation/users/getTargetSystemToken"));
         assert!(page.items[0].description.as_deref().unwrap().contains("ruoyi-modules-openapi"));
+    }
+
+    #[test]
+    fn gutter_actions_jump_to_matching_endpoint() {
+        let host = MockHost::install();
+        host.set_project_root(Some("/proj"));
+        host.add_file("/proj/pom.xml", "<project><artifactId>ruoyi-csm</artifactId></project>");
+        let ctrl_src = r#"package com.ruoyi.csm.controller;
+@RestController
+@RequestMapping("/system/callBlacklistSet")
+public class CallBlacklistSetController {
+    @Operation(summary = "分页查询列表")
+    @GetMapping("/page")
+    public String page() { return "ok"; }
+
+    @Operation(summary = "详情")
+    @GetMapping("/{id}")
+    public String detail() { return "ok"; }
+}
+"#;
+        host.add_file("/proj/src/main/java/com/ruoyi/csm/controller/CallBlacklistSetController.java", ctrl_src);
+
+        let mut plugin = RestfulBox::default();
+        let doc = ProviderDoc {
+            path: "/proj/src/main/java/com/ruoyi/csm/controller/CallBlacklistSetController.java".into(),
+            language: "java".into(),
+            version: 1,
+            text: ctrl_src.into(),
+        };
+        let actions = plugin.gutter_actions(&doc);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].command, "open-current-method");
+        assert!(actions[0].tooltip.contains("/system/callBlacklistSet/page"));
+        assert_eq!(actions[0].icon.as_deref(), Some("icons/gutter-send.svg"));
+
+        plugin
+            .run_command("open-current-method", &host.invocation(), actions[1].argument.as_deref())
+            .unwrap();
+        assert!(
+            plugin
+                .pending_select_id
+                .as_deref()
+                .is_some_and(|id| id.contains("/system/callBlacklistSet/{id}")),
+            "unexpected pending_select_id: {:?}",
+            plugin.pending_select_id
+        );
     }
 }

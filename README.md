@@ -3,6 +3,7 @@
 在 [OpenIDEA](https://github.com/l0ng-ai/openidea) 中还原 IntelliJ IDEA **RestfulBox** 最高频的两个核心功能：
 
 1. **右侧 RestfulBox 工具窗口（接口树 + 内置 HTTP 调试客户端）**
+   - 在 Controller 接口方法左侧行槽显示跳转图标，点击直接定位到右侧接口树并自动填充请求参数
    - 自动识别 Maven（`pom.xml`）与 Gradle（`settings.gradle` / `.kts`）模块
    - 支持 **Spring MVC**（`@RestController` / `@Controller` / `@RequestMapping` / `@GetMapping` 等）、**OpenFeign**（`@FeignClient`）和 **JAX-RS**（`@Path` / `@GET` 等）的 Java/Kotlin 接口扫描
    - 按 `@Tag(name)` / `@Api(tags)` / Javadoc 类注释自动分组，支持在「模块 › 控制器注释」「按控制器注释」「仅按模块」三种分组模式间切换
@@ -18,7 +19,7 @@
 ## 安装方式
 
 ### 方式一：直接安装 `.oiplugin` 安装包
-1. 从本仓库 [Releases](https://github.com/yunmx/openidea-restfulbox/releases) 或 `dist/` 获取 `yunmx.restfulbox-0.1.2.oiplugin`
+1. 从本仓库 [Releases](https://github.com/yunmx/openidea-restfulbox/releases) 或 `dist/` 获取 `yunmx.restfulbox-0.1.3.oiplugin`
 2. 在 OpenIDEA 中打开 **设置（Settings）→ 插件（Plugins）→ 从磁盘安装插件包…**，选择该文件并确认权限
 
 ### 方式二：从源码构建并链接
@@ -36,7 +37,7 @@ cargo test
 cargo build --release --target wasm32-wasip2
 mkdir -p dist && cp target/wasm32-wasip2/release/openidea_restfulbox.wasm dist/plugin.wasm
 openidea-plugin check .
-openidea-plugin pack . --out dist/yunmx.restfulbox-0.1.2.oiplugin
+openidea-plugin pack . --out dist/yunmx.restfulbox-0.1.3.oiplugin
 openidea-plugin link .
 ```
 

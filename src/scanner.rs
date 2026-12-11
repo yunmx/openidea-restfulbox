@@ -652,6 +652,20 @@ struct AnnotationInfo {
     args: String,
 }
 
+pub fn parse_document_endpoints(path: &str, content: &str) -> Vec<ApiEndpoint> {
+    if !is_source_file(path) {
+        return Vec::new();
+    }
+    parse_source_endpoints(
+        path,
+        path,
+        "",
+        "http://localhost:8080",
+        content,
+        &DtoIndex::default(),
+    )
+}
+
 fn parse_source_endpoints(
     abs_path: &str,
     rel_path: &str,

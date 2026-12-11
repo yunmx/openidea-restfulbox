@@ -181,6 +181,7 @@
   function renderEndpointRow(ep, indentPx) {
     const row = document.createElement("div");
     row.className = "rb-tree-node" + (state.selectedEndpointId === ep.id ? " selected" : "");
+    row.dataset.epId = ep.id;
     row.style.paddingLeft = `${indentPx}px`;
     const tip = ep.summary ? `${ep.httpMethod} ${ep.path}\n${ep.summary}\n${ep.relPath}:${ep.line + 1}` : `${ep.httpMethod} ${ep.path}\n${ep.relPath}:${ep.line + 1}`;
     row.title = tip;
@@ -206,10 +207,21 @@
     post({ op: "openLocation", path: ep.filePath, line: ep.line, column: ep.column });
   }
 
-  function selectEndpoint(ep) {
+  function selectEndpoint(ep, revealInTree = false) {
     state.selectedEndpointId = ep.id;
     state.expandedModules.add(ep.module);
     state.expandedControllers.add(`${ep.module}::${ep.controller}::${ep.relPath}`);
+
+    if (revealInTree) {
+      const visible = filteredEndpoints();
+      if (!visible.some((x) => x.id === ep.id)) {
+        state.searchText = "";
+        el("search-input").value = "";
+        el("btn-clear-search").classList.add("hidden");
+        state.methodFilter = "ALL";
+        el("method-filter").value = "ALL";
+      }
+    }
 
     el("req-method").value = ep.httpMethod || "GET";
     let resolvedPath = ep.path || "/";
@@ -247,6 +259,10 @@
     renderKvList("params-list", state.params, "params");
     renderInfoTab(ep);
     renderTree();
+    if (revealInTree) {
+      const targetRow = Array.from(el("tree-scroll").children).find((n) => n.dataset && n.dataset.epId === ep.id);
+      if (targetRow) targetRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
   }
 
   function renderInfoTab(ep) {
@@ -658,11 +674,15 @@
       renderKvList("headers-list", state.headers, "headers");
       renderKvList("params-list", state.params, "params");
       renderTree();
+      if (msg.pendingSelectId) {
+        const ep = state.endpoints.find((x) => x.id === msg.pendingSelectId);
+        if (ep) selectEndpoint(ep, true);
+      }
     } else if (msg.op === "httpResponse") {
       renderResponse(msg);
     } else if (msg.op === "selectEndpoint") {
       const ep = state.endpoints.find((x) => x.id === msg.endpointId);
-      if (ep) selectEndpoint(ep);
+      if (ep) selectEndpoint(ep, true);
     }
   });
 
