@@ -1414,11 +1414,11 @@ fn extract_method_params(
                     enabled: true,
                 });
             } else if let Some(dto) = dto_index.resolve(&ty, ctrl_imports) {
-                for f in collect_all_fields(dto, dto_index, 0) {
+                for (f, _) in collect_all_fields(dto, dto_index, 0) {
                     query_params.push(KeyValueItem {
-                        key: f.name,
+                        key: f.name.clone(),
                         value: sample_scalar_str(&f.type_name),
-                        description: if f.comment.is_empty() { f.type_name } else { f.comment },
+                        description: if f.comment.is_empty() { f.type_name.clone() } else { f.comment.clone() },
                         enabled: false,
                     });
                 }
@@ -1582,11 +1582,11 @@ fn sample_scalar_str(ty: &str) -> String {
     }
 }
 
-fn collect_all_fields(
-    dto: &DtoClass,
-    dto_index: &DtoIndex,
+fn collect_all_fields<'a>(
+    dto: &'a DtoClass,
+    dto_index: &'a DtoIndex,
     depth: usize,
-) -> Vec<DtoField> {
+) -> Vec<(&'a DtoField, &'a ImportContext)> {
     let mut fields = Vec::new();
     if depth < 3
         && let Some(sup) = &dto.super_name
@@ -1594,7 +1594,9 @@ fn collect_all_fields(
     {
         fields.extend(collect_all_fields(parent, dto_index, depth + 1));
     }
-    fields.extend(dto.fields.clone());
+    for f in &dto.fields {
+        fields.push((f, &dto.imports));
+    }
     fields
 }
 
@@ -1623,11 +1625,11 @@ fn build_sample_json(
             }
             if let Some(dto) = dto_index.resolve(trimmed, ctx) {
                 let mut map = serde_json::Map::new();
-                for f in collect_all_fields(dto, dto_index, 0) {
+                for (f, decl_imports) in collect_all_fields(dto, dto_index, 0) {
                     if f.name == "serialVersionUID" {
                         continue;
                     }
-                    map.insert(f.name, build_sample_json(&f.type_name, dto_index, &dto.imports, depth + 1));
+                    map.insert(f.name.clone(), build_sample_json(&f.type_name, dto_index, decl_imports, depth + 1));
                 }
                 serde_json::Value::Object(map)
             } else {
@@ -1914,5 +1916,79 @@ public class ExternalController {
         let ext = res.endpoints.iter().find(|e| e.path == "/external").unwrap();
         let ext_json: serde_json::Value = serde_json::from_str(ext.body_json.as_ref().unwrap()).unwrap();
         assert_eq!(ext_json, serde_json::json!({}), "external/unmatched import must stay empty");
+    }
+
+    #[test]
+    fn preserves_declaring_imports_for_inherited_dto_fields() {
+        let item_a = r#"
+package a.items;
+public class Item {
+    private String expected;
+}
+"#;
+        let base_a = r#"
+package a;
+import a.items.Item;
+public class Base {
+    private Item detail;
+}
+"#;
+        let item_b = r#"
+package b.items;
+public class Item {
+    private Long wrong;
+}
+"#;
+        let req_b = r#"
+package b;
+import a.Base;
+import b.items.Item;
+public class Request extends Base {
+    private String name;
+    private Item childItem;
+}
+"#;
+        let req_b_no_item = r#"
+package b;
+import a.Base;
+public class RequestNoChildItem extends Base {
+    private String name;
+}
+"#;
+        let ctrl = r#"
+package c;
+import b.Request;
+import b.RequestNoChildItem;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class InheritController {
+    @PostMapping("/inherit")
+    public void submit(@RequestBody Request req) {}
+
+    @PostMapping("/inherit-clean")
+    public void submitClean(@RequestBody RequestNoChildItem req) {}
+}
+"#;
+        let files = vec![
+            ("/p/src/main/java/a/items/Item.java".into(), item_a.into()),
+            ("/p/src/main/java/a/Base.java".into(), base_a.into()),
+            ("/p/src/main/java/b/items/Item.java".into(), item_b.into()),
+            ("/p/src/main/java/b/Request.java".into(), req_b.into()),
+            ("/p/src/main/java/b/RequestNoChildItem.java".into(), req_b_no_item.into()),
+            ("/p/src/main/java/c/InheritController.java".into(), ctrl.into()),
+        ];
+
+        let res = scan_files("/p", "demo", "http://localhost:8080", true, &files);
+
+        let ep = res.endpoints.iter().find(|e| e.path == "/inherit").unwrap();
+        let body: serde_json::Value = serde_json::from_str(ep.body_json.as_ref().unwrap()).unwrap();
+        assert!(body["detail"].get("expected").is_some(), "inherited field must use a.items.Item, got {body}");
+        assert!(body["detail"].get("wrong").is_none(), "inherited field must not use child import b.items.Item, got {body}");
+        assert!(body["childItem"].get("wrong").is_some(), "child field must still use b.items.Item, got {body}");
+        assert!(body.get("name").is_some());
+
+        let ep_clean = res.endpoints.iter().find(|e| e.path == "/inherit-clean").unwrap();
+        let body_clean: serde_json::Value = serde_json::from_str(ep_clean.body_json.as_ref().unwrap()).unwrap();
+        assert!(body_clean["detail"].get("expected").is_some(), "inherited field must resolve even when child has no Item import, got {body_clean}");
     }
 }
